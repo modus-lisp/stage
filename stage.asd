@@ -39,5 +39,14 @@
                              (:file "physics-test")
                              (:file "anim-test")
                              (:file "assets-test")
-                             (:file "render-test"))))
+                             (:file "render-test")
+                             (:file "kiln-stub")))
+               ;; kiln's backend, run against the stubs: its draws, constants, uploads and event decoding
+               (:module "kiln" :components ((:file "kiln")))
+               (:module "test-kiln" :pathname "test" :components ((:file "kiln-test"))))
   :perform (test-op (o c) (uiop:symbol-call '#:stage-test '#:run-all)))
+
+(defsystem "stage/kiln"
+  :description "stage on kiln: kiln's GPU (Metal, Direct3D) draws, its window's events are the input, kiln-sound plays.  Load into a kiln image after vessel's gpu.lisp, sound.lisp and gamepad.lisp."
+  :depends-on ("stage")
+  :components ((:module "kiln" :components ((:file "kiln")))))

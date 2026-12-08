@@ -1,0 +1,70 @@
+;;;; kiln-stub.lisp -- kiln's GPU, sound and controllers as recorders, so kiln/kiln.lisp loads and runs on any Lisp.
+;;;; Only made when there is no real kiln-gpu (a kiln image keeps its own).
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+ (unless (find-package '#:kiln-gpu)
+  (defpackage #:kiln-gpu
+    (:use #:cl)
+    (:export #:gpu-view #:gpu-shader #:gpu-pipeline #:gpu-buffer #:gpu-write #:gpu-pass-begin #:gpu-pass-end
+             #:gpu-use #:gpu-bind #:gpu-draw #:gpu-view-size #:gpu-depth #:gpu-cull #:gpu-constants #:gpu-texture
+             #:gpu-bind-texture #:gpu-indices #:gpu-draw-indexed #:gpu-free #:gpu-view-hdr #:gpu-language #:*calls*))
+  (defpackage #:kiln-sound
+    (:use #:cl)
+    (:export #:sound-open #:play #:voice-set #:voice-stop #:sound-pump #:*rate* #:*calls*))
+  (defpackage #:kiln-pad (:use #:cl) (:export #:pad-count #:pad-read #:pad-axis #:pad-button))
+  (defpackage #:kiln-swift (:use #:cl) (:export #:swift-pump))))
+
+(in-package #:kiln-gpu)
+(defvar *calls* '())
+(defvar *handles* 0)
+(defun %rec (&rest call) (push call *calls*) (incf *handles*))
+(defun gpu-language () :msl)
+(defun gpu-view (x y w h) (%rec :view x y w h))
+(defun gpu-view-size (v) (declare (ignore v)) (values 320 200))
+(defun gpu-view-hdr (v &optional on) (declare (ignore v on)) nil)
+(defun gpu-shader (source) (and (search "lit_fragment" source) (%rec :shader (length source))))
+(defun gpu-pipeline (s v f) (%rec :pipeline s v f))
+(defun gpu-buffer (data) (%rec :buffer (if (integerp data) data (length data))))
+(defun gpu-indices (ix) (%rec :indices (length ix)))
+(defun gpu-texture (rgba w h) (%rec :texture (length rgba) w h))
+(defun gpu-free (b) (when b (%rec :free b)) nil)
+(defun gpu-write (b d &optional (o 0)) (%rec :write b (length d) o))
+(defun gpu-pass-begin (view &key (clear 0)) (%rec :pass view clear))
+(defun gpu-pass-end (pass) (%rec :end pass))
+(defun gpu-use (pass p) (%rec :use pass p))
+(defun gpu-bind (pass b i &key (stage :vertex)) (%rec :bind pass b i stage))
+(defun gpu-bind-texture (pass tex i &key (stage :fragment)) (%rec :bind-texture pass tex i stage))
+(defun gpu-constants (pass data index &key (stage :both)) (%rec :constants pass (length data) index stage))
+(defun gpu-depth (pass mode) (%rec :depth pass mode))
+(defun gpu-cull (pass mode) (%rec :cull pass mode))
+(defun gpu-draw (pass count &key (start 0) (primitive :triangles)) (%rec :draw pass count start primitive))
+(defun gpu-draw-indexed (pass ix count &key (first 0) (primitive :triangles)) (%rec :draw-indexed pass ix count first primitive))
+
+(in-package #:kiln-sound)
+(defvar *calls* '())
+(defvar *rate* 48000)
+(defstruct voice samples (live t))
+(defun sound-open (&optional (rate 48000)) (setf *rate* rate) t)
+(defun play (s &key (gain 1.0) (pan 0.0) loop) (push (list :play (length s) gain pan loop) *calls*) (make-voice :samples s))
+(defun voice-set (v &key (gain 1.0) (pan 0.0)) (push (list :set gain pan) *calls*) v)
+(defun voice-stop (v) (setf (voice-live v) nil))
+(defun sound-pump () (push (list :pump) *calls*))
+
+(in-package #:kiln-pad)
+(defun pad-count () 0)
+(defun pad-read (i &optional s) (declare (ignore i)) s)
+(defun pad-axis (s a) (declare (ignore s a)) 0.0)
+(defun pad-button (s b) (declare (ignore s b)) nil)
+
+(in-package #:kiln-swift)
+(defun swift-pump () nil)
+
+(in-package #:cl-user)
+(defvar *kiln-events* '() "Events the stub window will report, oldest first.")
+(unless (fboundp '%kiln-sys)
+  (defun %kiln-sys (n a b c &optional d e)
+    (declare (ignore a b c d e))
+    (case n
+      (1001 320)
+      (1004 (if *kiln-events* (pop *kiln-events*) 0))
+      (t 0))))
