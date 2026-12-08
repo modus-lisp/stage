@@ -7,7 +7,8 @@
 ;;;; OpenGL ES 3.1 draws (stage/kiln's GLSL).  The files come as the app's assets, beside this one, as a workspace
 ;;;; has them; they are loaded in stage.asd's order.  The thumbs walk and look; tap to throw.  An asset stage-scene
 ;;;; saying gpu-check draws demo/gpu-check.lisp's scene; an asset stage-test loads demo/android-test.lisp, which
-;;;; checks the running game from the inside ("== " lines in logcat).
+;;;; checks the running game from the inside ("== " lines in logcat).  An asset stage-vr (android-apk.sh vr) puts it in
+;;;; a headset when the app has one: a Quest's OpenXR runtime, or xrsim's (android-apk.sh vr xrsim).
 
 (defvar *workspace* (namestring (make-pathname :name nil :type nil :defaults *load-truename*)))
 (defun workspace-file (rel) (concatenate 'string *workspace* rel))
@@ -56,7 +57,7 @@
 (vessel-android:open-host)
 (load (workspace-file "vessel/src/ios-swift.lisp"))
 (vessel-android:install-bridge)
-(dolist (f '("mac-window" "gpu" "gamepad" "sound"))
+(dolist (f '("mac-window" "gpu" "gamepad" "sound" "xr"))
   (load (workspace-file (concatenate 'string "vessel/src/" f ".lisp"))))
 
 ;; STAGE: json-simple, the engine, its kiln platform, the demo's scenes -- each system's files in its .asd's order
@@ -64,11 +65,12 @@
              "stage/src/package" "stage/src/math" "stage/src/core" "stage/src/routines" "stage/src/prefab"
              "stage/src/mesh" "stage/src/render" "stage/src/raster" "stage/src/input" "stage/src/audio"
              "stage/src/anim" "stage/src/particles" "stage/src/physics" "stage/src/obj" "stage/src/gltf"
-             "stage/src/app" "stage/kiln/kiln" "stage/demo/playground" "stage/demo/gpu-check"))
+             "stage/src/xr" "stage/src/app" "stage/kiln/kiln" "stage/demo/playground" "stage/demo/gpu-check"))
   (load (workspace-file (concatenate 'string f ".lisp"))))
 
 (when (asset-text "stage-test")
   (load (workspace-file "stage/demo/android-test.lisp")))
 (format t "~&stage: starting~%")
 (finish-output)
-(stage-demo:main :touch t :scene (if (equal (asset-text "stage-scene") "gpu-check") :gpu-check :playground))
+(stage-demo:main :touch t :scene (if (equal (asset-text "stage-scene") "gpu-check") :gpu-check :playground)
+                 :vr (equal (asset-text "stage-vr") "vr"))

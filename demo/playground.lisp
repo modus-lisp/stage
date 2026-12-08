@@ -283,7 +283,7 @@
   "The playground in kiln's window (stage/kiln loaded): until the window closes.  TOUCH: thumbs on the glass.
    SCENE :GPU-CHECK draws demo/gpu-check.lisp's scene instead.  VR: in a headset, when there is one (kiln-xr)."
   (uiop:symbol-call (quote #:stage-kiln) (quote #:start-kiln))
-  (if (and vr (uiop:symbol-call (quote #:stage-kiln) (quote #:start-kiln-xr) :name "stage playground"))
+  (if (and vr (funcall (find-symbol "START-KILN-XR" '#:stage-kiln) :name "stage playground"))
       (format t "~&stage-demo: in the headset -- left stick walks, right stick turns, A jumps, trigger throws~%")
       (format t "~&stage-demo: click to hold the pointer, WASD to walk, Space to jump, click to throw~%"))
   (finish-output)

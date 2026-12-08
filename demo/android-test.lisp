@@ -60,3 +60,22 @@
            (error (e) (check "stage: the checks ran" nil (princ-to-string e)))))))
 
 (push 'watch cl-user::*kiln-frame-hooks*)
+
+;; in a headset (android-apk.sh vr): the window's frames stop, so its checks do not run.  Instead each tenth frame
+;; of the headset's says what the engine has from it: "== xr frame N: ..." in logcat.
+(defvar *xr-frames* 0)
+(defun xr-watch (scene)
+  (declare (ignore scene))
+  (when (stage:xr-active-p)
+    (let ((n (incf *xr-frames*)))
+      (when (or (<= n 2) (zerop (mod n 10)))
+        (flet ((hand (h)
+                 (let ((o (stage:xr-hand-object h)))
+                   (list (stage:xr-tracked-p h) (and o (stage:active-p o))
+                         (and o (map 'list (lambda (x) (/ (round x 0.01) 100.0)) (stage:world-position o)))))))
+          (format t "~&== xr frame ~D: ~(~S~) head ~S left ~S right ~S~%" n (stage:xr-status)
+                  (map 'list (lambda (x) (/ (round x 0.01) 100.0)) (stage:world-position (stage:xr-head)))
+                  (hand :left) (hand :right))
+          (format t "~&== xr drawn ~S~%" (stage:render-stats))
+          (finish-output))))))
+(setf stage:*late-frame-hooks* (append stage:*late-frame-hooks* (list 'xr-watch)))

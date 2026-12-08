@@ -725,7 +725,9 @@ void line_fragment() { frag = color; }
 
 ;;; ---- a headset: kiln-xr ------------------------------------------------------------------------------------------
 
-(defmacro %xr (name &rest args) `(uiop:symbol-call '#:kiln-xr ',name ,@args))
+(defmacro %xr (name &rest args)
+  "vessel's kiln-xr NAME, found when called (xr.lisp is loaded after this, or not at all)."
+  `(funcall (find-symbol ,(string name) '#:kiln-xr) ,@args))
 
 (defclass kiln-xr-device (xr-device)
   ((backend :initarg :backend :reader %xr-backend)

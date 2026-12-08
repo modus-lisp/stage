@@ -84,7 +84,9 @@ with `STAGE_SCENE=gpu-check` (`VESSEL_SNAPSHOT=file.ppm` saves frame 120, as on 
 stage plays in VR through OpenXR (vessel's kiln-xr), so one build reaches:
 - SteamVR: Index, Vive, and a Quest over Steam Link;
 - Meta's PC runtime: a Quest over Link or Air Link;
-- Virtual Desktop.
+- Virtual Desktop;
+- a Quest's own runtime, as a standalone app (OpenGL ES): `sh stage/demo/android-apk.sh IMAGE stage-vr.apk vr`
+  makes the APK, with the Khronos loader and a Quest manifest. Sideload it with `adb install`.
 
 Put the Khronos loader, `openxr_loader.dll`, beside modus.exe. `demo/windows.lisp` then plays the playground in the
 headset when there is one, and in the window otherwise (`STAGE_VR=0` keeps the window). In the headset:
@@ -103,8 +105,10 @@ A game adds the rig where the play area's floor should be:
 
 Without a headset this has been tested against xrsim, vessel's OpenXR runtime with no hardware. xrsim takes scripted
 head and controller motion, writes frames out as pictures, and was run under Khronos's validation layer, on Windows
-with WARP. `bin/test` plays the playground in a simulated headset. It has not been run on a real headset yet.
-On a Quest itself (a standalone app), stage still needs its GLES shaders.
+with WARP. The Android build was run against xrsim's GLES build on an arm64 Cuttlefish
+(`android-apk.sh IMAGE OUT.apk vr xrsim`): the same script gave the same pictures as on Windows. The only
+difference was some blurred floor near the viewer, which looks like SwiftShader's texture filtering. `bin/test` plays
+the playground in a simulated headset. It has not been run on a real headset yet.
 
 ## Commands
 
@@ -131,6 +135,8 @@ decoded too.
 - No shadows, render-to-texture or post-processing.
 - VR draws no desktop mirror while the headset is on, and has no hand tracking, passthrough or room-scale walking
   of the character's collider.
+- On a Quest itself, Modus's arm64 code runs about 10 times slower than SBCL's. The playground drew about 2 frames a
+  second on Cuttlefish (software GL on a Raspberry Pi 5), far below a headset's 72 Hz.
 - Physics has no sleeping and no continuous collision detection. A rigidbody's inertia comes from its first
   collider.
 - The Metal shader has not been compiled here (there is no Mac toolchain on the build box). The HLSL has been
