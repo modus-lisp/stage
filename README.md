@@ -137,8 +137,10 @@ decoded too.
 - No shadows, render-to-texture or post-processing.
 - VR draws no desktop mirror while the headset is on, and has no hand tracking, passthrough or room-scale walking
   of the character's collider.
-- On a Quest itself, Modus's arm64 code runs about 10 times slower than SBCL's. The playground drew about 2 frames a
-  second on Cuttlefish (software GL on a Raspberry Pi 5), far below a headset's 72 Hz.
+- Modus runs stage's code about 7 to 10 times slower than SBCL. Headless, a playground frame (42 objects, physics and
+  the render's command list) takes 0.9 ms on SBCL, 6.4 ms on Modus x64 and 11.8 ms on Modus arm64 on a Raspberry
+  Pi 5, which is just inside a headset's 72 Hz frame (13.9 ms) before the GPU's time. Cuttlefish's software GL draws
+  far slower than that, so a Quest's own GPU has not been measured yet.
 - Physics has no sleeping and no continuous collision detection. A rigidbody's inertia comes from its first
   collider.
 - The Metal shader has not been compiled here (there is no Mac toolchain on the build box). The HLSL has been
