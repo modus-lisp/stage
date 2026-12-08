@@ -25,6 +25,7 @@
   renderer renderer-bounds renderer-visible-p mesh-renderer mesh-renderer-mesh mesh-renderer-material
   mesh-renderer-sorting-order line-renderer line-renderer-points line-renderer-color line-renderer-width
   line-renderer-loop line-renderer-world-space
+  screen-width screen-height
   render-scene render-stats *render-stats* draw-line draw-ray draw-wire-box draw-wire-sphere *debug-lines*
   frame frame-view frame-projection frame-view-projection frame-eye frame-viewport frame-clear frame-clear-color
   frame-lights frame-ambient frame-fog frame-camera frame-width frame-height
@@ -239,11 +240,16 @@
           do (replace v a :start1 i) (replace v b :start1 (+ i 3)) (incf i 6))
     v))
 
+(defvar *screen* (cons 0 0) "The last frame's size in pixels (width . height), as RENDER-SCENE saw it.")
+(defun screen-width () "The view's width in pixels, as last drawn (0 before the first frame)." (car *screen*))
+(defun screen-height () "The view's height in pixels, as last drawn." (cdr *screen*))
+
 (defun render-scene (backend &optional (scene *scene*))
   "Draw SCENE through BACKEND: every live camera, in DEPTH order.  Returns the stats (*RENDER-STATS*)."
   (let ((*scene* scene) (drawn 0) (culled 0) (ncams 0))
     (multiple-value-bind (width height) (backend-begin-frame backend)
       (when (and width height (plusp width) (plusp height))
+        (setf (car *screen*) width (cdr *screen*) height)
         (let ((cams (sort (remove-if-not #'%live-p (copy-list (%renderables scene 'camera))) #'< :key #'camera-depth))
               (now (scene-time scene)))
           (setf *debug-lines* (remove-if (lambda (d) (< (fourth d) now)) *debug-lines*))

@@ -1,0 +1,100 @@
+# stage
+
+A game engine's backend in portable Common Lisp, shaped like Unity's: scenes of game objects with
+components, transforms, physics, rendering, input, audio, animation, particles and assets. There is no editor or
+UI; you build scenes in code. Runs on SBCL and on Modus. Draws through
+kiln's GPU (Metal on the Mac and iPhone, Direct3D 11 on Windows) or through its own software rasterizer.
+
+```lisp
+(make-scene "Hello")
+(let ((cam (make-game-object "Camera" :position (vec3 0 1 6) :tag "MainCamera")))
+  (add-component cam 'camera)
+  (add-component cam 'audio-listener))
+(let ((sun (make-game-object "Sun" :euler (list (rad -50) (rad 30) 0))))
+  (add-component sun 'light))
+(create-primitive :plane :scale 2)                        ; a mesh, a renderer, a collider
+(let ((ball (create-primitive :sphere :position (vec3 0 4 0) :material (make-material :color #xE04040))))
+  (add-component ball 'rigidbody))
+
+(defcomponent spinner () ((speed 2.0)))                   ; a component: fields, initargs, accessors
+(defmethod update ((s spinner))
+  (rotate s (vec3 0 1 0) (* (spinner-speed s) (delta-time))))
+
+(run-scene *scene*)                                       ; on kiln's window, once stage/kiln is loaded
+(run-scene *scene* :platform (make-headless-platform :frames 120 :backend (make-raster-backend 640 360)))
+```
+
+## What is in it
+
+| File | What it does | Unity's |
+|---|---|---|
+| `src/math.lisp` | vec2/3/4, quaternions, column-major mat4, rays, AABBs, planes, frustums, intersections, `smooth-damp` | `Vector3`, `Quaternion`, `Matrix4x4`, `Mathf`, `Bounds`, `Ray`, `Plane` |
+| `src/core.lisp` | scenes, game objects, transforms (parenting, local/world, `look-at`, `rotate-around`), `defcomponent`, the lifecycle (`awake` `start` `update` `fixed-update` `late-update` `on-enable` `on-disable` `on-destroy`), tags, layers, messages, events, time | `GameObject`, `Transform`, `MonoBehaviour`, `Time`, `SendMessage` |
+| `src/routines.lisp` | coroutines as combinators: `wait`, `wait-until`, `seq`, `par`, `race`, `repeat`, `each-frame` | coroutines, `WaitForSeconds` |
+| `src/prefab.lisp` | `instantiate` (a deep copy with remapped references), object specs, saving and loading scenes, named assets | prefabs, `Instantiate`, scenes on disk |
+| `src/mesh.lisp` | meshes (8 floats a vertex), primitives (cube plane quad sphere cylinder cone capsule torus), textures, materials (`:lit` `:unlit` `:particle`) | `Mesh`, `Texture2D`, `Material` |
+| `src/render.lisp` | cameras (perspective, orthographic, viewports, depth order), lights (directional, point, spot), mesh and line renderers, frustum culling, sorting, debug lines, `screen-point-to-ray`; the backend protocol | `Camera`, `Light`, `MeshRenderer`, `LineRenderer`, `Gizmos`, `Screen` |
+| `src/raster.lisp` | the software rasterizer: clipping, perspective-correct texturing, depth, blending, the reference lighting (Blinn-Phong, fog) | |
+| `src/input.lisp` | keys, mouse, touches, game controllers, virtual axes and buttons (`axis :horizontal`), the held pointer | `Input`, the Input Manager |
+| `src/audio.lisp` | clips (tone, pluck, noise), sources (spatial: roll-off and pan), the listener, one-shots | `AudioSource`, `AudioListener`, `AudioClip` |
+| `src/physics.lisp` | rigidbodies, sphere/box/capsule/plane colliders, triggers, collision callbacks with contacts, friction, bounciness, kinematic bodies, `raycast`, overlaps, the character controller, spring joints, layer masks | `Rigidbody`, colliders, `Physics.Raycast`, `CharacterController` |
+| `src/anim.lisp` | easing, tweens, curves (Hermite, linear, step), clips of tracks, the animation component with crossfades and events | `AnimationCurve`, `Animation`, tweening |
+| `src/particles.lisp` | particle systems: rate, bursts, shapes, colour and size over life, gravity, drag, world or local space | `ParticleSystem` |
+| `src/obj.lisp`, `src/gltf.lisp` | OBJ + MTL and glTF 2.0 (`.gltf`, `.glb`; meshes, materials, the node tree, animations) as prefabs | model import |
+| `src/app.lisp` | the loop: a platform's events, a step, a picture; the headless platform | the player loop |
+| `kiln/kiln.lisp` | stage on kiln: Metal and HLSL shaders, uploads cached by version, events, kiln-sound, kiln-pad | |
+
+## The demo
+
+`demo/playground.lisp` puts every part of stage into one scene. You walk around in the first person, and there is
+a stack of crates to knock down. Balls you throw bounce, spark and knock. There is a lift driven by an animation
+clip, a goal that counts what lands in it, a fountain, three kinds of light, fog and a minimap drawn by a second
+camera. The tests play it headless, and the suite fails if any of it stops working.
+
+```sh
+bin/stage render playground --frames 120          # playground.ppm, two seconds in
+```
+
+### On a screen
+
+You run these by hand: they need a window and a GPU, so they are not part of `bin/test`.
+
+- **Mac / iPhone** (kiln): `kiln mac build --app=stage && kiln mac run --app=stage`, or
+  `kiln ios sim --app=stage --install`. `kiln-app.sh` names the world, `demo/kiln-world.lisp`.
+  On glass, the left thumb walks and the right one looks; tap to throw.
+- **Windows** (modus.exe, Direct3D 11): `modus.exe --script stage\demo\windows.lisp` from a workspace.
+
+## Commands
+
+```
+bin/stage render INPUT [OUTPUT] [--size WxH] [--frames N] [--yaw DEG] [--pitch DEG]
+```
+
+Draws a glTF / OBJ model (framed from the front and above) or the playground into a PPM, with the software
+rasterizer. Where the workspace has [pigment](https://github.com/modus-lisp/pigment), the pictures models carry are
+decoded too.
+
+`bin/test` runs every offline test: about 360 checks, a few seconds on SBCL and on Modus.
+
+## Conventions
+
+- Right-handed, +Y up, forward is -Z (as glTF; Unity's Z is flipped).
+- Angles are in radians (`rad`, `deg` convert). Euler angles are applied Z, then X, then Y, as Unity applies them.
+- Vectors are `single-float` arrays, and the functions that end in `!` write into their first argument.
+- Unity's `transform.position` is `world-position` here (CL has `position`).
+
+## What it does not do (yet)
+
+- No skinned meshes or morph targets: glTF skins load in their bind pose, with a warning.
+- No shadows, render-to-texture or post-processing.
+- Physics has no sleeping and no continuous collision detection. A rigidbody's inertia comes from its first
+  collider.
+- On kiln's GPU there is one render pass a frame, so a second camera draws over the first with its depth squeezed.
+  There is no scissor, only alpha blending (`:additive` blends as alpha) and one linear, repeating sampler. The
+  software rasterizer does all of these.
+- The Metal shader has not been compiled here (there is no Mac toolchain on the build box). The HLSL has been
+  checked with glslang.
+
+## License
+
+MIT

@@ -28,7 +28,7 @@
 (defstruct (gamepad (:constructor %make-gamepad ()))
   (axes '()) (buttons '()) (pressed '()) (released '()))
 
-(defstruct (input (:constructor %make-input ()) (:conc-name in-))
+(defstruct (input (:constructor %%make-input ()) (:conc-name in-))
   (held (make-hash-table :test 'eq)) (pressed '()) (released '()) (text (make-string-output-stream))
   (typed "")
   (mouse (vec2)) (mouse-delta (vec2)) (scroll (vec2))
@@ -36,7 +36,11 @@
   (touches '()) (pads (make-hash-table)) (locked nil)
   (axes (make-hash-table :test 'eq)))
 
-(defvar *input* (%make-input) "What the platform has said; one for the whole program, as there is one keyboard.")
+(defvar *input* nil "What the platform has said; one for the whole program, as there is one keyboard.")
+(defun %make-input ()
+  "A fresh input state, with Unity's default axes (RESET-AXES)."
+  (let ((in (%%make-input))) (let ((*input* in)) (reset-axes)) in))
+
 (defvar *cursor-lock-hook* nil "The platform's (lambda (on)): hide the pointer and hold it, sending only motion.")
 
 ;;; ---- fed by the platform -----------------------------------------------------------------------------------------
@@ -177,7 +181,7 @@
   (define-axis :cancel :positive '(:escape) :pad-buttons '(:b))
   t)
 
-(reset-axes)
+(setf *input* (%make-input))
 
 (defun %axis (name)
   (or (gethash name (in-axes *input*)) (error "no axis named ~S (DEFINE-AXIS)" name)))

@@ -1,0 +1,61 @@
+;;;; demo-test.lisp -- the playground (demo/playground.lisp) played headless: every part of stage at once.
+
+(in-package #:stage-test)
+
+(defun %play (frames script &key touch)
+  "The playground, FRAMES frames at 60 a second, SCRIPT feeding input; (values the-scene the-input)."
+  (let ((*input* (stage::%make-input)) (scene (stage-demo:make-playground :touch touch)))
+    (run-scene scene :platform (make-headless-platform :frames frames :script script))
+    (values scene *input*)))
+
+(defun %click (f at) (cond ((= f at) (input-mouse-button :left t)) ((= f (1+ at)) (input-mouse-button :left nil))))
+
+(deftest demo-playground
+  (let* ((scene nil) (input nil) (player nil))
+    (setf (values scene input) (%play 150 (lambda (f)
+                             (when (= f 1)
+                               (setf player (find-object-of-type 'stage-demo:player))
+                               ;; a ball dropped into the goal from above
+                               (instantiate (stage-demo::player-ball player) :position (vec3 7 4.5 -12)))
+                             (%click f 2)                      ; hold the pointer
+                             (%click f 10)                     ; throw
+                             (when (<= 20 f 80) (input-key :w t)) (when (= f 81) (input-key :w nil)))))
+    (check (let ((*input* input)) (cursor-locked)) "a click holds the pointer")
+    (check (>= stage-demo:*score* 1) "the ball dropped in the goal scores")
+    (check (>= (length (find-objects-of-type 'stage-demo:ball scene)) 2) "the dropped ball and a thrown one")
+    (check (< (vz (world-position player)) 10.0) "W walks the player forward (-Z)")
+    (check-near (vy (world-position player)) 0.9 0.05)
+    (let ((lift (find-object "Lift" scene)))
+      (check (> (vy (world-position lift)) 1.0) "the lift has risen on its clip"))
+    (let ((crates (remove "Crate" (scene-objects scene) :key #'name :test-not #'equal)))
+      (check (= 10 (length crates)))
+      (check (every (lambda (c) (> (vy (world-position c)) 0.3)) crates) "the crates rest on the ground"))
+    (check (plusp (particle-count (get-component (find-object "Fountain" scene) 'particle-system))) "the fountain plays")))
+
+(deftest demo-touch
+  (let ((throws 0))
+    (%play 40 (lambda (f)
+                (setf (car stage::*screen*) 800 (cdr stage::*screen*) 600)
+                (case f
+                  (2 (input-touch 1 :began 600 300)) (3 (input-touch 1 :ended 602 301))        ; a tap, right: throw
+                  (5 (input-touch 2 :began 100 400)) (6 (input-touch 2 :moved 100 320)))     ; the left thumb: walk
+                (setf throws (length (find-objects-of-type 'stage-demo:ball))))
+          :touch t)
+    (check (= 1 throws) "a tap on the right throws")
+    (check (< (vz (world-position (find-object-of-type 'stage-demo:player))) 11.5) "the left thumb walks")))
+
+(deftest demo-picture
+  (flet ((picture (minimap)
+           (let ((*input* (stage::%make-input)) (b (make-raster-backend 96 54)))
+             (stage-demo:make-playground :minimap minimap)
+             (render-scene b)
+             b))
+         (region (b x0 y0 x1 y1)
+           (loop for y from y0 below y1 sum (loop for x from x0 below x1
+                                                  sum (multiple-value-bind (r g bl) (raster-pixel b x y) (+ r g bl))))))
+    (let ((with (picture t)) (without (picture nil)))
+      ;; the map, top right (0.76..0.98 across, 0.02..0.32 down), is the second camera's, darker than the sky
+      (check (< (region with 74 6 75 12) (* 6 150) (region without 74 6 75 12)) "the map's dark border, top right")
+      (check (/= (region with 76 2 93 16) (region without 76 2 93 16)) "the map's picture")
+      (check (= (region with 0 20 60 54) (region without 0 20 60 54)) "and nowhere else")
+      (multiple-value-bind (r g bl) (raster-pixel with 10 2) (check (and (> bl r) (> bl 120)) "sky")))))
