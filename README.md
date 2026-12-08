@@ -63,6 +63,8 @@ You run these by hand: they need a window and a GPU, so they are not part of `bi
 - **Mac / iPhone** (kiln): `kiln mac build --app=stage && kiln mac run --app=stage`, or
   `kiln ios sim --app=stage --install`. `kiln-app.sh` names the world, `demo/kiln-world.lisp`.
   On glass, the left thumb walks and the right one looks; tap to throw.
+  `VESSEL_SNAPSHOT=frame.ppm` writes the 120th frame, read back from the GPU, and another each time you
+  `touch frame.ppm.next`. It works where a screen capture comes out black.
 - **Windows** (modus.exe, Direct3D 11): `modus.exe --script stage\demo\windows.lisp` from a workspace.
 
 On kiln's GPU each camera after the first gets its own render pass, scissored to its viewport. Materials blend
@@ -71,7 +73,7 @@ opaque, alpha or additive, and textures keep their filter (linear or nearest) an
 
 `demo/gpu-check.lisp` is a scene to compare the two renderers. It has a nearest, clamped texture, a sphere with
 32-bit indices, additive particles and two extra cameras. Draw it with `bin/stage render gpu-check`, and on Windows
-with `STAGE_SCENE=gpu-check` (`VESSEL_SNAPSHOT=file.ppm` saves frame 120).
+with `STAGE_SCENE=gpu-check` (`VESSEL_SNAPSHOT=file.ppm` saves frame 120, as on the Mac and iPhone).
 
 ### In a headset
 
