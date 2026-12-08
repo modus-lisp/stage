@@ -1,0 +1,74 @@
+;;;; android.lisp -- stage's playground on Android, as vessel's Android app runs it:
+;;;;
+;;;;   demo/android-apk.sh IMAGE OUT.apk [test] [gpu-check]     (from a workspace: a checkout of every repo)
+;;;;
+;;;; The Mac's world is demo/kiln-world.lisp, Windows' demo/windows.lisp; this is Android's, as vessel's
+;;;; hello3d-android.lisp is hello3d's: vessel's android-host.lisp answers what modus's Swift host answers there, and
+;;;; OpenGL ES 3.1 draws (stage/kiln's GLSL).  The files come as the app's assets, beside this one, as a workspace
+;;;; has them; they are loaded in stage.asd's order.  The thumbs walk and look; tap to throw.  An asset stage-scene
+;;;; saying gpu-check draws demo/gpu-check.lisp's scene; an asset stage-test loads demo/android-test.lisp, which
+;;;; checks the running game from the inside ("== " lines in logcat).
+
+(defvar *workspace* (namestring (make-pathname :name nil :type nil :defaults *load-truename*)))
+(defun workspace-file (rel) (concatenate 'string *workspace* rel))
+(defun asset-text (name)
+  (with-open-file (s (workspace-file name) :if-does-not-exist nil)
+    (and s (string-trim '(#\Space #\Newline #\Return #\Tab) (read-line s nil "")))))
+
+;; seal: a kiln world has it.  A bare image gets the two calls the components use, rather than loading seal and
+;; what it needs (half a minute on a phone), as hello3d-android.lisp does.
+(unless (find-package "SEAL")
+  (defpackage #:seal (:use #:cl) (:export #:utf8-encode #:utf8-decode)))
+(unless (fboundp 'seal:utf8-encode)
+  (defun seal:utf8-encode (s)
+    (let ((out (make-array (length s) :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
+      (loop for ch across s
+            for c = (char-code ch)
+            do (flet ((b (x) (vector-push-extend x out)))
+                 (cond ((< c #x80) (b c))
+                       ((< c #x800) (b (logior #xC0 (ash c -6))) (b (logior #x80 (logand c #x3F))))
+                       ((< c #x10000) (b (logior #xE0 (ash c -12))) (b (logior #x80 (logand (ash c -6) #x3F)))
+                        (b (logior #x80 (logand c #x3F))))
+                       (t (b (logior #xF0 (ash c -18))) (b (logior #x80 (logand (ash c -12) #x3F)))
+                          (b (logior #x80 (logand (ash c -6) #x3F))) (b (logior #x80 (logand c #x3F)))))))
+      (coerce out '(simple-array (unsigned-byte 8) (*)))))
+  (defun seal:utf8-decode (bytes &key (start 0) (end (length bytes)))
+    (with-output-to-string (s)
+      (let ((i start))
+        (loop while (< i end)
+              do (let* ((b (aref bytes i))
+                        (more (cond ((>= b #xF0) 3) ((>= b #xE0) 2) ((>= b #xC0) 1) (t 0)))
+                        (c (if (zerop more) b (logand b (ash #x3F (- more))))))
+                   (incf i)
+                   (dotimes (k more) (when (< i end) (setf c (logior (ash c 6) (logand (aref bytes i) #x3F))) (incf i)))
+                   (write-char (code-char c) s)))))))
+
+;; what the Mac world defines for the bridges: the frame hooks, and the term decoder's cursor
+(defvar *kiln-frame-hooks* nil)
+(defvar *term-cursor* (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0))
+(defun decode-ptr-addr ()
+  (+ (modus-int::%gc-word-of *term-cursor* (modus-int::%conv-addr #x100050A0)) 7))
+(load (workspace-file "modus/net/term.lisp"))
+
+;; the host: vessel's Android bridge, then the calls stage/kiln makes -- the GPU, the controllers, the sound
+(dolist (f '("android-jni" "android-host" "android-ui-widgets" "qr" "android-ui-app" "android-services"))
+  (load (workspace-file (concatenate 'string "vessel/src/" f ".lisp"))))
+(vessel-android:open-host)
+(load (workspace-file "vessel/src/ios-swift.lisp"))
+(vessel-android:install-bridge)
+(dolist (f '("mac-window" "gpu" "gamepad" "sound"))
+  (load (workspace-file (concatenate 'string "vessel/src/" f ".lisp"))))
+
+;; STAGE: json-simple, the engine, its kiln platform, the demo's scenes -- each system's files in its .asd's order
+(dolist (f '("json-simple/src/package" "json-simple/src/float" "json-simple/src/parse" "json-simple/src/write"
+             "stage/src/package" "stage/src/math" "stage/src/core" "stage/src/routines" "stage/src/prefab"
+             "stage/src/mesh" "stage/src/render" "stage/src/raster" "stage/src/input" "stage/src/audio"
+             "stage/src/anim" "stage/src/particles" "stage/src/physics" "stage/src/obj" "stage/src/gltf"
+             "stage/src/app" "stage/kiln/kiln" "stage/demo/playground" "stage/demo/gpu-check"))
+  (load (workspace-file (concatenate 'string f ".lisp"))))
+
+(when (asset-text "stage-test")
+  (load (workspace-file "stage/demo/android-test.lisp")))
+(format t "~&stage: starting~%")
+(finish-output)
+(stage-demo:main :touch t :scene (if (equal (asset-text "stage-scene") "gpu-check") :gpu-check :playground))
