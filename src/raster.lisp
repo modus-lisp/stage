@@ -100,6 +100,11 @@
                 (let ((k (third c))) (incf r (* k cr)) (incf g (* k cg)) (incf bb (* k cb)) (incf a (* k ca)))))
             (values (/ r 255.0) (/ g 255.0) (/ bb 255.0) (/ a 255.0)))))))
 
+(defun %specular-power (x shininess)
+  "X (a cosine) to the SHININESS: 0 where that is below any colour's resolution -- not underflowing, which a Lisp
+   may signal (Modus does)."
+  (if (or (<= x 0) (< (* shininess (log x)) -30)) 0.0 (expt x shininess)))
+
 (defun shade-lit (frame material world normal base-r base-g base-b)
   "The lit colour (values r g b) of a surface at WORLD facing NORMAL (unit) whose albedo is BASE: ambient, each
    light's diffuse and Blinn-Phong specular, emission, then fog.  The GPU shaders compute the same."
@@ -120,7 +125,7 @@
         (let ((ndl (max 0.0 (vdot normal ldir))))
           (when (and (> ndl 0) (> atten 0))
             (let* ((h (vnormalize (v+ ldir vdir)))
-                   (spec (* spec-k (expt (max 0.0 (vdot normal h)) shin)))
+                   (spec (* spec-k (%specular-power (vdot normal h) shin)))
                    (c (frame-light-color l)))
               (incf r (* atten (vx c) (+ (* base-r ndl) spec)))
               (incf g (* atten (vy c) (+ (* base-g ndl) spec)))
