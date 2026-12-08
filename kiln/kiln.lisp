@@ -1,5 +1,5 @@
-;;;; kiln.lisp -- stage on kiln: its GPU (Metal, Direct3D 11) draws the scene, its window's events are the input,
-;;;; kiln-sound plays the audio, kiln-pad reads the controllers.
+;;;; kiln.lisp -- stage on kiln: its GPU (Metal, Direct3D 11, OpenGL ES) draws the scene, its window's events are
+;;;; the input, kiln-sound plays the audio, kiln-pad reads the controllers.
 ;;;;
 ;;;; Loaded into a kiln image after vessel's gpu.lisp, sound.lisp and gamepad.lisp (a world file does so: see
 ;;;; demo/kiln-world.lisp), as the system "stage/kiln".  Then
@@ -7,8 +7,9 @@
 ;;;;   (stage-kiln:start-kiln)               the platform made current: a GPU view filling the window
 ;;;;   (run-scene my-scene)               the loop, a frame each screen refresh
 ;;;;
-;;;; THE SHADERS are written twice, Metal's and HLSL, and compute what raster.lisp's SHADE-LIT computes: ambient, up
-;;;; to four lights (directional, point, spot) with Blinn-Phong specular, emission, fog.  Their constants:
+;;;; THE SHADERS are written three times, Metal's, HLSL and GLSL ES (Android's OpenGL ES 3.1), and compute what
+;;;; raster.lisp's SHADE-LIT computes: ambient, up to four lights (directional, point, spot) with Blinn-Phong
+;;;; specular, emission, fog.  Their constants:
 ;;;;   index 1, FRAME   view_projection, eye, ambient (w: how many lights), fog (start end on -), fog colour, and
 ;;;;                    four lights: position (w: 0 directional, 1 point, 2 spot), colour (w: range), direction
 ;;;;                    (w: a spot's cosine)                                           -- 80 floats
@@ -28,7 +29,8 @@
 
 (defpackage #:stage-kiln
   (:use #:cl #:stage)
-  (:export #:start-kiln #:start-kiln-xr #:kiln-xr-device #:kiln-backend #:kiln-platform #:kiln-audio #:*shader-msl* #:*shader-hlsl* #:decode-event
+  (:export #:start-kiln #:start-kiln-xr #:kiln-xr-device #:kiln-backend #:kiln-platform #:kiln-audio #:*shader-msl*
+           #:*shader-hlsl* #:*shader-glsl* #:decode-event
            #:make-kiln-backend))
 
 (in-package #:stage-kiln)
@@ -283,6 +285,127 @@ LineOut line_vertex(uint vid : SV_VertexID) {
 float4 line_fragment(LineOut i) : SV_Target { return color; }
 ")
 
+(defparameter *shader-glsl* "
+// *SHADER-MSL*, for OpenGL ES 3.1 (Android): the same pipelines and constants, each a storage block at its index.
+// The vertices are floats, read as Metal's shader reads a device pointer (8 a vertex; a line's points 3 each);
+// matrices are column-major, as Metal's.  gl_VertexID counts from the draw's first vertex, as Metal's vertex_id.
+// One module for every program: vessel compiles it per stage, the function named the stage's main.
+struct Light { vec4 position; vec4 color; vec4 direction; };
+layout(std430, binding = 0) readonly buffer Vertices { float v[]; };
+layout(std430, binding = 1) readonly buffer Frame { mat4 view_projection; vec4 eye; vec4 ambient; vec4 fog;
+                                                    vec4 fog_color; Light lights[4]; };
+layout(std430, binding = 2) readonly buffer Object { mat4 model; mat4 normal_matrix; vec4 color; vec4 emission;
+                                                     vec4 material; vec4 tiling; };
+VARYING vec3 world_; VARYING vec3 normal_; VARYING vec2 uv_; VARYING vec4 color_;
+
+vec3 at3(int i) { return vec3(v[i], v[i + 1], v[i + 2]); }
+
+#ifdef VERTEX
+void surface_vertex() {
+    int at = gl_VertexID * 8;
+    vec4 world = model * vec4(at3(at), 1.0);
+    gl_Position = view_projection * world;
+    world_ = world.xyz;
+    normal_ = (normal_matrix * vec4(at3(at + 3), 0.0)).xyz;
+    uv_ = vec2(v[at + 6], v[at + 7]) * tiling.xy + tiling.zw;
+    color_ = vec4(1.0);
+}
+
+// a particle: its colour in the normal, its alpha in u (u + 2 * round(alpha * 255)), as particles.lisp packs them
+void particle_vertex() {
+    int at = gl_VertexID * 8;
+    vec4 world = model * vec4(at3(at), 1.0);
+    float u = v[at + 6];
+    float a = floor(u / 2.0);
+    gl_Position = view_projection * world;
+    world_ = world.xyz;
+    normal_ = vec3(0.0, 0.0, 1.0);
+    uv_ = vec2(u - 2.0 * a, v[at + 7]);
+    color_ = vec4(at3(at + 3), a / 255.0);
+}
+
+// lines, WIDTH pixels wide: each segment (a pair of points) a quad of six vertices, widened on the screen.
+// object: model the whole transform to clip space, color the colour, material.x half the width in pixels and
+// material.yz half the view's size in pixels.
+void line_vertex() {
+    int seg = gl_VertexID / 6, corner = gl_VertexID % 6;
+    vec4 a = model * vec4(at3(seg * 6), 1.0);
+    vec4 b = model * vec4(at3(seg * 6 + 3), 1.0);
+    world_ = vec3(0.0); normal_ = vec3(0.0, 0.0, 1.0); uv_ = vec2(0.0); color_ = vec4(1.0);
+    float near = 1e-3;
+    if (a.w < near && b.w < near) { gl_Position = vec4(0.0, 0.0, -1.0, 1.0); return; }
+    if (a.w < near) a = mix(a, b, (near - a.w) / (b.w - a.w));
+    if (b.w < near) b = mix(b, a, (near - b.w) / (a.w - b.w));
+    vec2 half_view = material.yz;
+    vec2 d = b.xy / b.w * half_view - a.xy / a.w * half_view;
+    float len = length(d);
+    d = len > 1e-6 ? d / len : vec2(1.0, 0.0);
+    vec2 normal = vec2(-d.y, d.x) * material.x;
+    bool at_b = corner == 2 || corner == 4 || corner == 5;
+    float side = (corner == 1 || corner == 2 || corner == 4) ? 1.0 : -1.0;
+    vec4 q = at_b ? b : a;
+    gl_Position = vec4(q.xy + normal * side / half_view * q.w, q.z, q.w);
+}
+#endif
+
+#ifdef FRAGMENT
+layout(binding = 0) uniform sampler2D picture;
+layout(location = 0) out vec4 frag;
+
+vec3 fogged(vec3 world, vec3 c) {
+    if (fog.z < 0.5) return c;
+    float k = clamp((distance(world, eye.xyz) - fog.x) / max(1e-6, fog.y - fog.x), 0.0, 1.0);
+    return mix(c, fog_color.rgb, k);
+}
+
+vec3 lit(vec3 world, vec3 n, vec3 base) {
+    vec3 v = normalize(eye.xyz - world);
+    vec3 c = ambient.rgb * base;
+    int count = int(ambient.w);
+    for (int i = 0; i < 4; i++) {
+        if (i >= count) break;
+        vec3 l; float atten = 1.0;
+        if (lights[i].position.w < 0.5) {
+            l = -lights[i].direction.xyz;
+        } else {
+            vec3 d = lights[i].position.xyz - world;
+            float dist = length(d);
+            l = dist > 1e-6 ? d / dist : vec3(0.0, 1.0, 0.0);
+            float a = clamp(1.0 - dist / lights[i].color.w, 0.0, 1.0);
+            atten = a * a;
+            if (lights[i].position.w > 1.5) {
+                float c0 = lights[i].direction.w;
+                atten *= smoothstep(c0, c0 + 0.2 * (1.0 - c0), dot(-l, lights[i].direction.xyz));
+            }
+        }
+        float ndl = max(dot(n, l), 0.0);
+        if (ndl > 0.0 && atten > 0.0) {
+            vec3 h = normalize(l + v);
+            float spec = material.x * pow(max(dot(n, h), 0.0), material.y);
+            c += atten * lights[i].color.rgb * (base * ndl + spec);
+        }
+    }
+    return c;
+}
+
+void lit_fragment() {
+    vec4 t = texture(picture, uv_) * color;
+    vec3 n = normalize(normal_);
+    if (!gl_FrontFacing && material.z > 0.5) n = -n;
+    frag = vec4(fogged(world_, lit(world_, n, t.rgb) + emission.rgb), t.a);
+}
+
+void unlit_fragment() {
+    vec4 t = texture(picture, uv_) * color;
+    frag = vec4(fogged(world_, t.rgb + emission.rgb), t.a);
+}
+
+void particle_fragment() { frag = texture(picture, uv_) * color * color_; }
+
+void line_fragment() { frag = color; }
+#endif
+")
+
 ;;; ---- the backend -------------------------------------------------------------------------------------------------
 
 (defstruct (gpu-mesh (:conc-name gm-)) vertices indices count indexed version)
@@ -303,7 +426,7 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
    (width :initform 0 :accessor %width) (height :initform 0 :accessor %height)))
 
 (defun %shader-source ()
-  (ecase (kiln-gpu:gpu-language) (:msl *shader-msl*) (:hlsl *shader-hlsl*)))
+  (ecase (kiln-gpu:gpu-language) (:msl *shader-msl*) (:hlsl *shader-hlsl*) (:glsl *shader-glsl*)))
 
 (defparameter *programs* '((:lit "surface_vertex" "lit_fragment")
                             (:unlit "surface_vertex" "unlit_fragment")

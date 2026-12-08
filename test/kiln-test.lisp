@@ -76,3 +76,10 @@
       (run-scene *scene* :platform platform :on-frame (lambda (s) (declare (ignore s)) (quit-scene)))
       (check (equal '(32) (mapcar #'third (remove 3 (kiln-calls :indices) :key #'second :test-not #'=)))
              "32-bit indices"))))
+
+(deftest kiln-shader-languages
+  ;; Metal, Direct3D and OpenGL ES each get the same program: every entry point the pipelines name, in all three
+  (dolist (entry '("surface_vertex" "particle_vertex" "line_vertex" "lit_fragment" "unlit_fragment" "particle_fragment"
+                   "line_fragment"))
+    (dolist (source (list stage-kiln:*shader-msl* stage-kiln:*shader-hlsl* stage-kiln:*shader-glsl*))
+      (check (search entry source) entry))))
