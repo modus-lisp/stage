@@ -234,14 +234,9 @@
                (when mine (setf (enabled mine) (xr-rig-flat-camera r)))
                (dolist (obj (list (xr-rig-left-hand r) (xr-rig-right-hand r))) (set-active obj nil))))))))
 
-(defvar *rigs* (list -1 nil nil) "(epoch scene rigs): SCENE's rigs, active or not, until its structure changes.")
-
 (defun %rigs (scene)
   "SCENE's rigs on active objects -- looked for again only when a component or parent changes, not each frame."
-  (destructuring-bind (epoch sc rigs) *rigs*
-    (unless (and (eql epoch *structure-epoch*) (eq sc scene))
-      (setf rigs (find-objects-of-type 'xr-rig scene :include-inactive t)
-            *rigs* (list *structure-epoch* scene rigs)))
+  (let ((rigs (%all-of-type 'xr-rig scene)))
     (remove-if-not (lambda (r) (let ((go (game-object-of r)))
                                   (and go (not (%component-destroyed r)) (not (destroyed-p go)) (active-p go))))
                    rigs)))

@@ -165,7 +165,7 @@
 
 (defun %update-audio (scene)
   "Each frame: every playing source's gain and pan from where it is now, and the speaker fed."
-  (dolist (s (find-objects-of-type 'audio-source scene))
+  (dolist (s (%all-of-type 'audio-source scene))
     (when (%live-p s)
       (when (audio-source-voice s)
         (if (audio-playing-p *audio-backend* (audio-source-voice s))

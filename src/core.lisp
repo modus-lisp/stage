@@ -601,6 +601,20 @@
                   scene)
     out))
 
+(defvar *of-type* (list -1 nil) "(epoch scene . alist of class -> components) for %ALL-OF-TYPE.")
+
+(defun %all-of-type (class scene)
+  "Every component of CLASS in SCENE, active or not: looked for again only when a component, parent or scene
+   changes (*STRUCTURE-EPOCH*), not each frame.  Callers filter what is live."
+  (let ((c *of-type*))
+    (unless (and (eql (first c) *structure-epoch*) (eq (second c) scene))
+      (setf c (setf *of-type* (list *structure-epoch* scene))))
+    (let ((e (assoc class (cddr c) :test #'eq)))
+      (unless e
+        (setf e (cons class (find-objects-of-type class scene :include-inactive t)))
+        (setf (cddr c) (cons e (cddr c))))
+      (cdr e))))
+
 (defun find-object-of-type (class &optional (scene *scene*))
   (block found
     (walk-objects (lambda (o) (when (active-p o) (let ((c (get-component o class))) (when c (return-from found c)))))
