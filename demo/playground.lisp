@@ -242,8 +242,9 @@
 
 ;;; ---- on kiln -----------------------------------------------------------------------------------------------------
 
-(defun main (&key touch)
-  "The playground in kiln's window (stage/kiln loaded): until the window closes.  TOUCH: thumbs on the glass."
+(defun main (&key touch (scene :playground))
+  "The playground in kiln's window (stage/kiln loaded): until the window closes.  TOUCH: thumbs on the glass.
+   SCENE :GPU-CHECK draws demo/gpu-check.lisp's scene instead."
   (uiop:symbol-call (quote #:stage-kiln) (quote #:start-kiln))
   (format t "~&stage-demo: click to hold the pointer, WASD to walk, Space to jump, click to throw~%") (finish-output)
-  (run-scene (make-playground :touch touch)))
+  (run-scene (if (eq scene :gpu-check) (gpu-check-scene) (make-playground :touch touch))))

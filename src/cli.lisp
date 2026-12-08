@@ -16,7 +16,7 @@
 
 Draw INPUT with stage's software rasterizer and write the picture as a PPM: OUTPUT, or INPUT's name with .ppm.
 INPUT is a glTF (.gltf, .glb) or OBJ (.obj) model, framed from the front and above and lit by a sun, or
-`playground', stage's demo scene, from its player's eye.
+`playground', stage's demo scene, from its player's eye, or `gpu-check', the scene to compare with kiln's GPU.
 
 options:
   --size WxH        the picture's size (default 640x360)
@@ -64,9 +64,11 @@ environment:
 (defun render-file (input output &key (width 640) (height 360) (frames 0) (yaw (rad 25)) (pitch (rad 20)))
   "Draw INPUT (a .gltf / .glb / .obj path, or \"playground\") into the PPM OUTPUT.  Returns OUTPUT."
   (let ((*input* (stage::%make-input)))
-    (if (string-equal input "playground")
+    (if (member input '("playground" "gpu-check") :test #'string-equal)
         (progn (let ((*standard-output* (make-broadcast-stream))) (asdf:load-system "stage/demo"))
-               (uiop:symbol-call '#:stage-demo '#:make-playground))
+               (if (string-equal input "playground")
+                   (uiop:symbol-call '#:stage-demo '#:make-playground)
+                   (uiop:symbol-call '#:stage-demo '#:gpu-check-scene)))
         (let ((type (string-downcase (or (pathname-type input) ""))))
           (unless (probe-file input) (error "stage: no file ~A" input))
           (make-scene (pathname-name input) :clear-color (vec3 0.2 0.22 0.26))
@@ -104,7 +106,8 @@ environment:
         (unless (<= 2 (length positional) 3) (%bad "stage: render wants INPUT and maybe OUTPUT"))
         (let* ((input (second positional))
                (output (or (third positional)
-                           (if (string-equal input "playground") "playground.ppm"
+                           (if (member input '("playground" "gpu-check") :test #'string-equal)
+                               (concatenate 'string (string-downcase input) ".ppm")
                                (namestring (make-pathname :type "ppm" :defaults input))))))
           (render-file input output :width width :height height :frames frames :yaw (rad yaw) :pitch (rad pitch))
           (format t "~&stage: wrote ~A (~Dx~D)~%" output width height)

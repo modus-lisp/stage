@@ -72,6 +72,7 @@
   (push (concatenate 'string *kiln-root* "/" repo "/") asdf:*central-registry*))
 (asdf:load-system "stage/kiln")
 (load (concatenate 'string *kiln-root* "/stage/demo/playground.lisp"))
+(load (concatenate 'string *kiln-root* "/stage/demo/gpu-check.lisp"))
 
 
 ;; KILN_CORE=PATH: compile the world and save it; a run restores it and evaluates the entry, (stage-demo:main)

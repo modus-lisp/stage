@@ -5,6 +5,7 @@
 ;;;; The Mac's world is demo/kiln-world.lisp; this is its Windows counterpart, as vessel's hello3d-windows.lisp is
 ;;;; hello3d's: vessel's win-host.lisp answers what modus's Swift and Objective-C host answers there, and Direct3D 11
 ;;;; draws (stage/kiln's HLSL).  VESSEL_WORKSPACE names the workspace; else it is the directory above stage.
+;;;; STAGE_SCENE=gpu-check draws demo/gpu-check.lisp's scene instead of the playground.
 
 (defvar *workspace*
   (let ((w (modus-int::%cli-getenv "VESSEL_WORKSPACE")))
@@ -38,6 +39,7 @@
 
 (asdf:load-system "stage/kiln")
 (load (workspace-file "stage/demo/playground.lisp"))
+(load (workspace-file "stage/demo/gpu-check.lisp"))
 
 ;; THE GENERATIONAL COLLECTOR, as hello3d-windows.lisp turns it on: everything loaded becomes an old space, so a
 ;; frame's collection copies only what the frames since made.  VESSEL_GC=plain keeps the plain collector.
@@ -45,4 +47,4 @@
   (handler-case (modus:gc-tenure :promote nil)
     (error (e) (format t "~&stage: gc tenure failed: ~A~%" e))))
 
-(stage-demo:main)
+(stage-demo:main :scene (if (equal (modus-int::%cli-getenv "STAGE_SCENE") "gpu-check") :gpu-check :playground))

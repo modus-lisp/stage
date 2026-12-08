@@ -15,12 +15,12 @@
 ;;;;   index 2, OBJECT  model, normal matrix, colour, emission, material (specular shininess two-sided -),
 ;;;;                    tiling (scale x y, offset x y)                                -- 48 floats
 ;;;;
-;;;; WHAT KILN'S GPU DOES NOT DO, and what is done instead: one render pass a frame, cleared whole -- a second camera
-;;;; draws over the first with its depth squeezed into the nearest thousandth (hello3d's corner trick) and its clear
-;;;; colour a quad; no scissor -- a camera with a viewport draws its geometry clipped to its frustum, not to its
-;;;; rectangle; alpha blending only -- an :ADDITIVE material blends as :ALPHA; 16-bit indices -- a mesh of more than
-;;;; 65535 vertices is drawn unindexed; one sampler, linear and repeating -- a texture's FILTER and WRAP are not
-;;;; heard.
+;;;; CAMERAS: the first camera's pass clears the view; each later camera ends the pass before (not shown yet) and
+;;;; begins its own, which keeps the picture and clears the depth, so a camera drawn later is in front of what the
+;;;; ones before it drew.  A camera's viewport is its scissor rectangle (the frame's matrix already maps the camera
+;;;; into it); its clear colour, for a later camera, is a quad over that rectangle.  The last pass shows the frame.
+;;;; Blending per material (:ALPHA, :ADDITIVE; an opaque material replaces), a texture's FILTER and WRAP as its
+;;;; sampler, and 32-bit indices past 65535 vertices: kiln-gpu's (vessel's gpu.lisp, from 2026-12-08).
 
 (defpackage #:stage-kiln
   (:use #:cl #:stage)
@@ -285,7 +285,7 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
 
 (defclass kiln-backend (backend)
   ((view :initarg :view :reader %view)
-   (pipelines :initform (make-hash-table :test 'eq) :reader %pipelines)
+   (pipelines :initform (make-hash-table :test 'equal) :reader %pipelines :documentation "(program . blend) to it.")
    (meshes :initform (make-hash-table :test 'eq) :reader %meshes)
    (textures :initform (make-hash-table :test 'eq) :reader %textures)
    (white :initform nil :accessor %white)
@@ -301,18 +301,23 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
 (defun %shader-source ()
   (ecase (kiln-gpu:gpu-language) (:msl *shader-msl*) (:hlsl *shader-hlsl*)))
 
+(defparameter *programs* '((:lit "surface_vertex" "lit_fragment")
+                            (:unlit "surface_vertex" "unlit_fragment")
+                            (:particle "particle_vertex" "particle_fragment")
+                            (:lines "line_vertex" "line_fragment"))
+  "The shader's programs: (name vertex-function fragment-function).")
+
 (defun make-kiln-backend (&key (view (kiln-gpu:gpu-view 0 0 0 0)) hdr)
   "A backend drawing into VIEW (a GPU view filling the window unless given); HDR asks for extended range."
   (let ((b (make-instance 'kiln-backend :view view)) (shader (kiln-gpu:gpu-shader (%shader-source))))
     (unless shader (error "stage-kiln: the shaders did not compile (see the log)"))
     (when hdr (kiln-gpu:gpu-view-hdr view t))
-    (loop for (name vertex fragment) in '((:lit "surface_vertex" "lit_fragment")
-                                          (:unlit "surface_vertex" "unlit_fragment")
-                                          (:particle "particle_vertex" "particle_fragment")
-                                          (:lines "line_vertex" "line_fragment"))
-          do (setf (gethash name (%pipelines b))
-                   (or (kiln-gpu:gpu-pipeline shader vertex fragment)
-                       (error "stage-kiln: the ~(~A~) pipeline did not build" name))))
+    ;; a pipeline for each program and each way of blending it is drawn with
+    (loop for (name vertex fragment) in *programs*
+          do (dolist (blend '(:none :alpha :add))
+               (setf (gethash (cons name blend) (%pipelines b))
+                     (or (kiln-gpu:gpu-pipeline shader vertex fragment :blend blend)
+                         (error "stage-kiln: the ~(~A~) pipeline did not build" name)))))
     (setf (%white b) (kiln-gpu:gpu-texture (make-array 4 :element-type '(unsigned-byte 8) :initial-element 255) 1 1))
     b))
 
@@ -346,10 +351,10 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
     (setf (%width b) w (%height b) h (%camera-index b) 0 (%pass b) nil (%pipeline b) nil)
     (and (plusp w) (plusp h) (values w h))))
 
-(defun %use (b name)
-  (unless (eq (%pipeline b) name)
-    (kiln-gpu:gpu-use (%pass b) (gethash name (%pipelines b)))
-    (setf (%pipeline b) name)
+(defun %use (b name &optional (blend :alpha))
+  (unless (and (eq (car (%pipeline b)) name) (eq (cdr (%pipeline b)) blend))
+    (kiln-gpu:gpu-use (%pass b) (gethash (cons name blend) (%pipelines b)))
+    (setf (%pipeline b) (cons name blend))
     ;; the frame's constants with each pipeline, as a backend may not keep them across a change
     (when (%frame-floats b) (kiln-gpu:gpu-constants (%pass b) (%frame-floats b) 1))))
 
@@ -358,31 +363,39 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
   (flet ((byte8 (x) (round (* 255 (clampf x 0.0 1.0)))))
     (+ (* 65536 (byte8 (vx c))) (* 256 (byte8 (vy c))) (byte8 (vz c)))))
 
-(defun %squeeze () "Depth into the nearest thousandth: a later camera in front of what an earlier one drew."
-  (let ((m (mat4-identity))) (setf (aref m 10) 0.001) m))
+(defun %scissor (b frame)
+  "FRAME's camera's viewport (0..1 from the top left) as the scissor rectangle, in pixels."
+  (let* ((vp (frame-viewport frame)) (w (%width b)) (h (%height b))
+         (x0 (round (* w (vx vp)))) (y0 (round (* h (vy vp))))
+         (x1 (round (* w (+ (vx vp) (vz vp))))) (y1 (round (* h (+ (vy vp) (vw vp))))))
+    (kiln-gpu:gpu-scissor (%pass b) x0 y0 (max 0 (- x1 x0)) (max 0 (- y1 y0)))))
 
 (defmethod backend-begin-camera ((b kiln-backend) frame)
   (let ((first (zerop (%camera-index b))))
-    (when first
-      (let ((c (frame-clear-color frame)))
-        (setf (%pass b) (kiln-gpu:gpu-pass-begin (%view b)
-                                                 :clear (if (eq (frame-clear frame) :none) 0 (%rgb c))))))
+    (if first
+        (setf (%pass b) (kiln-gpu:gpu-pass-begin (%view b) :clear (if (eq (frame-clear frame) :none)
+                                                                      0
+                                                                      (%rgb (frame-clear-color frame)))))
+        ;; a later camera: the picture so far kept, the depth cleared, in a pass of its own
+        (when (%pass b)
+          (kiln-gpu:gpu-pass-end (%pass b) :present nil)
+          (setf (%pass b) (kiln-gpu:gpu-pass-begin (%view b) :clear nil))))
     (when (%pass b)
-      (let ((vp (if first (frame-view-projection frame) (mat4* (%squeeze) (frame-view-projection frame)))))
-        (setf (%frame b) frame (%frame-floats b) (%frame-constants frame vp) (%pipeline b) nil)
-        ;; a later camera's own clear colour: a quad over its viewport, behind everything it will draw
-        (when (and (not first) (eq (frame-clear frame) :color))
-          (%clear-viewport b frame))))
+      (setf (%frame b) frame (%frame-floats b) (%frame-constants frame (frame-view-projection frame)) (%pipeline b) nil)
+      (%scissor b frame)
+      ;; a later camera's own clear colour: a quad over its viewport, behind everything it will draw
+      (when (and (not first) (eq (frame-clear frame) :color))
+        (%clear-viewport b frame)))
     (incf (%camera-index b))))
 
 (defun %clear-viewport (b frame)
   (let* ((vp (frame-viewport frame))
          (x0 (- (* 2 (vx vp)) 1)) (x1 (- (* 2 (+ (vx vp) (vz vp))) 1))
          (y0 (- 1 (* 2 (+ (vy vp) (vw vp))))) (y1 (- 1 (* 2 (vy vp))))
-         (quad (stage:make-mesh :positions (list x0 y0 0.0009  x1 y0 0.0009  x1 y1 0.0009  x0 y1 0.0009)
+         (quad (stage:make-mesh :positions (list x0 y0 0.5  x1 y0 0.5  x1 y1 0.5  x0 y1 0.5)
                                 :normals '(0 0 1 0 0 1 0 0 1 0 0 1) :indices '(0 1 2 0 2 3)))
          (mat (make-material :shader :unlit :color (let ((c (frame-clear-color frame))) (list (vx c) (vy c) (vz c)))
-                             :cull :none :depth :none))
+                             :cull :none :depth :none :transparent nil))
          (saved (%frame-floats b)))
     ;; drawn in clip space: the frame's matrix the identity for this one draw
     (setf (%frame-floats b) (%frame-constants frame (mat4-identity)) (%pipeline b) nil)
@@ -397,18 +410,10 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
       (setf g nil))
     (or g
         (setf (gethash mesh (%meshes b))
-              (if (<= (mesh-vertex-count mesh) 65535)
-                  (make-gpu-mesh :vertices (kiln-gpu:gpu-buffer (mesh-vertices mesh))
-                                 :indices (kiln-gpu:gpu-indices (mesh-indices mesh))
-                                 :count (mesh-index-count mesh) :indexed t :version (mesh-version mesh))
-                  ;; past 16-bit indices: every triangle's vertices written out, drawn unindexed
-                  (let* ((ix (mesh-indices mesh)) (v (mesh-vertices mesh))
-                         (out (make-array (* (length ix) +vertex-floats+) :element-type 'single-float)))
-                    (loop for k across ix for i from 0
-                          do (replace out v :start1 (* i +vertex-floats+) :start2 (* k +vertex-floats+)
-                                            :end2 (* (1+ k) +vertex-floats+)))
-                    (make-gpu-mesh :vertices (kiln-gpu:gpu-buffer out) :indices nil :count (length ix) :indexed nil
-                                   :version (mesh-version mesh))))))))
+              ;; GPU-INDICES makes 32-bit indices when a mesh has more than 65536 vertices
+              (make-gpu-mesh :vertices (kiln-gpu:gpu-buffer (mesh-vertices mesh))
+                             :indices (kiln-gpu:gpu-indices (mesh-indices mesh))
+                             :count (mesh-index-count mesh) :indexed t :version (mesh-version mesh))))))
 
 (defun %upload-texture (b tex)
   (if (null tex)
@@ -425,13 +430,18 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
     (when (and pass (plusp (mesh-index-count mesh)))
       (let ((g (%upload-mesh b mesh))
             (shader (case (material-shader material) ((:unlit :particle) (material-shader material)) (t :lit))))
-        (%use b shader)
+        (%use b shader (cond ((eq (material-blend material) :additive) :add)
+                             ((or (material-transparent material) (eq shader :particle)) :alpha)
+                             (t :none)))
         (kiln-gpu:gpu-depth pass (if (and (material-transparent material) (eq (material-depth material) :test-and-write))
                                      :test
                                      (material-depth material)))
         (kiln-gpu:gpu-cull pass (material-cull material))
         (kiln-gpu:gpu-bind pass (gm-vertices g) 0)
-        (kiln-gpu:gpu-bind-texture pass (%upload-texture b (material-texture material)) 0)
+        (let ((tex (material-texture material)))
+          (kiln-gpu:gpu-bind-texture pass (%upload-texture b tex) 0
+                                     :filter (if (and tex (eq (texture-filter tex) :nearest)) :nearest :linear)
+                                     :wrap (if (and tex (eq (texture-wrap tex) :clamp)) :clamp :repeat)))
         (kiln-gpu:gpu-constants pass (%floats-of model (mat4-transpose (mat4-inverse model))
                                                  (material-color material) (material-emission material) 0.0
                                                  (material-specular material) (material-shininess material)
@@ -448,12 +458,11 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
       (let ((buf (kiln-gpu:gpu-buffer (coerce points '(simple-array single-float (*)))))
             (frame (%frame b)))
         (push buf (%scratch b))
-        (%use b :lines)
+        (%use b :lines :alpha)
         (kiln-gpu:gpu-depth pass :test)
         (kiln-gpu:gpu-cull pass :none)
         (kiln-gpu:gpu-bind pass buf 0)
-        (kiln-gpu:gpu-constants pass (%floats-of (mat4* (if (> (%camera-index b) 1) (%squeeze) (mat4-identity))
-                                                        (frame-view-projection frame) model)
+        (kiln-gpu:gpu-constants pass (%floats-of (mat4* (frame-view-projection frame) model)
                                                  (mat4-identity) color (vec4 0 0 0 0)
                                                  (/ width 2.0) (/ (%width b) 2.0) (/ (%height b) 2.0) 0.0
                                                  (vec4 1 1 0 0))

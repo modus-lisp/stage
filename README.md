@@ -64,6 +64,14 @@ You run these by hand: they need a window and a GPU, so they are not part of `bi
   On glass, the left thumb walks and the right one looks; tap to throw.
 - **Windows** (modus.exe, Direct3D 11): `modus.exe --script stage\demo\windows.lisp` from a workspace.
 
+On kiln's GPU each camera after the first gets its own render pass, scissored to its viewport. Materials blend
+opaque, alpha or additive, and textures keep their filter (linear or nearest) and wrap (repeat or clamp). A mesh past
+65535 vertices gets 32-bit indices. This needs a vessel with `gpu-scissor` (December 2026 or later).
+
+`demo/gpu-check.lisp` is a scene to compare the two renderers. It has a nearest, clamped texture, a sphere with
+32-bit indices, additive particles and two extra cameras. Draw it with `bin/stage render gpu-check`, and on Windows
+with `STAGE_SCENE=gpu-check` (`VESSEL_SNAPSHOT=file.ppm` saves frame 120).
+
 ## Commands
 
 ```
@@ -74,7 +82,7 @@ Draws a glTF / OBJ model (framed from the front and above) or the playground int
 rasterizer. Where the workspace has [pigment](https://github.com/modus-lisp/pigment), the pictures models carry are
 decoded too.
 
-`bin/test` runs every offline test: about 360 checks, a few seconds on SBCL and on Modus.
+`bin/test` runs every offline test: about 370 checks, a few seconds on SBCL and on Modus.
 
 ## Conventions
 
@@ -89,9 +97,6 @@ decoded too.
 - No shadows, render-to-texture or post-processing.
 - Physics has no sleeping and no continuous collision detection. A rigidbody's inertia comes from its first
   collider.
-- On kiln's GPU there is one render pass a frame, so a second camera draws over the first with its depth squeezed.
-  There is no scissor, only alpha blending (`:additive` blends as alpha) and one linear, repeating sampler. The
-  software rasterizer does all of these.
 - The Metal shader has not been compiled here (there is no Mac toolchain on the build box). The HLSL has been
   checked with glslang.
 

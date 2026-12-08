@@ -59,3 +59,18 @@
       (check (/= (region with 76 2 93 16) (region without 76 2 93 16)) "the map's picture")
       (check (= (region with 0 20 60 54) (region without 0 20 60 54)) "and nowhere else")
       (multiple-value-bind (r g bl) (raster-pixel with 10 2) (check (and (> bl r) (> bl 120)) "sky")))))
+
+(deftest demo-gpu-check
+  ;; the scene that shows kiln's GPU next to the rasterizer: each part draws what it says it does
+  (let ((*input* (stage::%make-input)) (b (make-raster-backend 103 75)) (colours (make-hash-table :test 'equal)))
+    (stage-demo::gpu-check-scene)
+    (run-scene *scene* :platform (make-headless-platform :frames 3))
+    (render-scene b)
+    (check (= 40 (particle-count (get-component (find-object "Burst" *scene*) 'particle-system))) "the burst is out")
+    (loop for y from 27 below 48 do (loop for x from 6 below 27
+                                          do (setf (gethash (multiple-value-list (raster-pixel b x y)) colours) t)))
+    (check (<= (hash-table-count colours) 16) "the nearest texture's squares are flat")
+    (multiple-value-bind (r g bl) (raster-pixel b 81 34)
+      (check (and (> r 200) (> g 200) (> bl 150)) "additive particles add up to white"))
+    (multiple-value-bind (r g bl) (raster-pixel b 74 25)
+      (check (and (> r 100) (< g 40) (< bl 40)) "the top right camera clears to its own red"))))
