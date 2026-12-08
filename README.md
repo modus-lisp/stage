@@ -106,8 +106,10 @@ A game adds the rig where the play area's floor should be:
 Without a headset this has been tested against xrsim, vessel's OpenXR runtime with no hardware. xrsim takes scripted
 head and controller motion, writes frames out as pictures, and was run under Khronos's validation layer, on Windows
 with WARP. The Android build was run against xrsim's GLES build on an arm64 Cuttlefish
-(`android-apk.sh IMAGE OUT.apk vr xrsim`): the same script gave the same pictures as on Windows. The only
-difference was some blurred floor near the viewer, which looks like SwiftShader's texture filtering. `bin/test` plays
+(`android-apk.sh IMAGE OUT.apk vr xrsim`): the same script gave the same walking, throwing and turning as on
+Windows. Two things differ there and are still open: some floor near the viewer is blurred, and the controllers
+(about 40 cm from the eye) are not drawn until the player walks. With the eye's near plane at 0.1 instead of 0.05
+they are drawn. It may be SwiftShader; a real Quest will tell. `bin/test` plays
 the playground in a simulated headset. It has not been run on a real headset yet.
 
 ## Commands
