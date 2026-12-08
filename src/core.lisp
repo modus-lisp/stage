@@ -39,6 +39,9 @@
 ;;; ---- the scene ---------------------------------------------------------------------------------------------------
 
 (defvar *scene* nil "The scene being stepped, and where new game objects go.")
+(defvar *structure-epoch* 0
+  "Counts every change to an object's components or a transform's parent: a lookup that walks them (a collider's
+   rigidbody) caches its answer against this.")
 
 (defstruct (clock (:conc-name clock-))
   (delta 0.0) (unscaled-delta 0.0) (fixed-delta (/ 1.0 50)) (time 0.0) (unscaled 0.0) (fixed-time 0.0)
@@ -210,10 +213,10 @@
 ;;; ---- the transform -----------------------------------------------------------------------------------------------
 
 (defclass transform (component)
-  ((local-position :initform (vec3) :reader local-position)
-   (local-rotation :initform (quat-identity) :reader local-rotation)
-   (local-scale :initform (vec3 1 1 1) :reader local-scale)
-   (parent :initform nil :reader transform-parent)
+  ((local-position :initform (vec3) :reader local-position :reader %lpos)   ; the % readers: one method each
+   (local-rotation :initform (quat-identity) :reader local-rotation :reader %lrot)
+   (local-scale :initform (vec3 1 1 1) :reader local-scale :reader %lscale)
+   (parent :initform nil :reader transform-parent :reader %parent)   ; %PARENT: one method, a plain slot read
    (children :initform '() :accessor %children)
    (local-matrix :initform nil :accessor %local-matrix)
    (world-matrix :initform nil :accessor %world-matrix)
@@ -222,6 +225,7 @@
             :documentation "Counts every change to where this is in the world (the renderer and physics watch it).")))
 
 (defmethod transform ((c component)) (transform (game-object-of c)))
+(defmethod (setf components) :after (new (go game-object)) (declare (ignore new)) (incf *structure-epoch*))
 (defmethod transform ((tr transform)) tr)
 (defmethod game-object-of ((go game-object)) go)
 (defmethod name ((c component)) (name (game-object-of c)))
@@ -253,14 +257,14 @@
 (defun local-matrix (x)
   (let ((tr (%tr x)))
     (or (%local-matrix tr)
-        (setf (%local-matrix tr) (mat4-trs (local-position tr) (local-rotation tr) (local-scale tr))))))
+        (setf (%local-matrix tr) (mat4-trs (%lpos tr) (%lrot tr) (%lscale tr))))))
 
 (defun world-matrix (x)
   "Local to world: the parent's world matrix times the local one, cached until either changes."
   (let ((tr (%tr x)))
     (or (%world-matrix tr)
         (setf (%world-matrix tr)
-              (if (transform-parent tr) (mat4* (world-matrix (transform-parent tr)) (local-matrix tr)) (local-matrix tr))))))
+              (if (%parent tr) (mat4* (world-matrix (%parent tr)) (local-matrix tr)) (local-matrix tr))))))
 
 (defun world-to-local (x)
   (let ((tr (%tr x))) (or (%world-inverse tr) (setf (%world-inverse tr) (mat4-inverse (world-matrix tr))))))
@@ -271,17 +275,17 @@
 
 (defun (setf world-position) (p x)
   (let ((tr (%tr x)))
-    (setf (local-position tr) (if (transform-parent tr) (mat4-point (world-to-local (transform-parent tr)) p) p))
+    (setf (local-position tr) (if (%parent tr) (mat4-point (world-to-local (%parent tr)) p) p))
     p))
 
 (defun world-rotation (x)
   "X's rotation in the world (its parents' and its own)."
   (let ((tr (%tr x)))
-    (if (transform-parent tr) (quat-normalize (quat* (world-rotation (transform-parent tr)) (local-rotation tr))) (vcopy (local-rotation tr)))))
+    (if (%parent tr) (%quat-normalize (quat* (world-rotation (%parent tr)) (%lrot tr))) (vcopy (%lrot tr)))))
 
 (defun (setf world-rotation) (q x)
   (let ((tr (%tr x)))
-    (setf (local-rotation tr) (if (transform-parent tr) (quat* (quat-inverse (world-rotation (transform-parent tr))) q) q))
+    (setf (local-rotation tr) (if (%parent tr) (quat* (quat-inverse (world-rotation (%parent tr))) q) q))
     q))
 
 (defun lossy-scale (x)
@@ -335,13 +339,14 @@
   "Put X under PARENT (or at the top, NIL), keeping where it is in the world unless KEEP-WORLD is NIL."
   (let* ((tr (%tr x)) (pt (and parent (%tr parent)))
          (wp (and keep-world (world-position tr))) (wr (and keep-world (world-rotation tr))))
-    (loop for p = pt then (transform-parent p) while p
+    (loop for p = pt then (%parent p) while p
           when (eq p tr) do (error "~S cannot be put under its own descendant ~S" x parent))
-    (let ((old (transform-parent tr)) (go (game-object-of tr)))
+    (let ((old (%parent tr)) (go (game-object-of tr)))
       (if old
           (setf (%children old) (remove tr (%children old)))
           (when (scene-of go) (setf (scene-roots (scene-of go)) (remove go (scene-roots (scene-of go))))))
       (setf (slot-value tr 'parent) pt)
+      (incf *structure-epoch*)
       (if pt
           (setf (%children pt) (append (%children pt) (list tr)))
           (when (scene-of go) (setf (scene-roots (scene-of go)) (append (scene-roots (scene-of go)) (list go)))))
@@ -357,7 +362,7 @@
 
 (defun children (x) "X's children, as game objects." (mapcar #'game-object-of (%children (%tr x))))
 (defun child-count (x) (length (%children (%tr x))))
-(defun root-of (x) (loop for tr = (%tr x) then (transform-parent tr) until (null (transform-parent tr)) finally (return (game-object-of tr))))
+(defun root-of (x) (loop for tr = (%tr x) then (%parent tr) until (null (%parent tr)) finally (return (game-object-of tr))))
 
 (defun find-child (x path)
   "The descendant of X at PATH, names separated by /, e.g. \"Arm/Hand\"."
@@ -409,13 +414,14 @@
                    (dolist (c (components o)) (%register c scene)))))
              (dolist (c (children o)) (walk c))))
     (walk go)
+    (incf *structure-epoch*)
     (when (and scene (null (transform-parent go)) (not (member go (scene-roots scene))))
       (setf (scene-roots scene) (append (scene-roots scene) (list go))))
     (%sync-tree go)))
 
 (defun active-p (x)
   "Whether X's object and every parent above it is active (Unity's activeInHierarchy)."
-  (loop for tr = (%tr x) then (transform-parent tr)
+  (loop for tr = (%tr x) then (%parent tr)
         while tr always (active-self (game-object-of tr))))
 
 (defun %live-p (c)
@@ -504,7 +510,7 @@
     out))
 
 (defun get-component-in-parent (x class)
-  (loop for tr = (%tr x) then (transform-parent tr) while tr
+  (loop for tr = (%tr x) then (%parent tr) while tr
         do (let ((c (get-component tr class))) (when c (return c)))))
 
 (defun (setf enabled) (on c)
@@ -550,12 +556,13 @@
          (dolist (c (children x)) (%destroy-now c))
          (dolist (c (reverse (components x))) (unless (typep c 'transform) (%destroy-component c)))
          (let ((tr (transform x)) (scene (scene-of x)))
-           (when (transform-parent tr)
-             (setf (%children (transform-parent tr)) (remove tr (%children (transform-parent tr)))))
+           (when (%parent tr)
+             (setf (%children (%parent tr)) (remove tr (%children (%parent tr)))))
            (when scene
              (remhash x (%scene-objects scene))
              (setf (scene-roots scene) (remove x (scene-roots scene)))
-             (%unsubscribe-owner scene x))
+             (%unsubscribe-owner scene x)
+             (incf *structure-epoch*))
            (%stop-routines-of x)
            (setf (destroyed-p x) t (scene-of x) nil)))))
 

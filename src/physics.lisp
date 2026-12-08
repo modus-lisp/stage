@@ -57,7 +57,9 @@
    (force (vec3) :transient t :accessor %rb-force)
    (torque (vec3) :transient t :accessor %rb-torque)
    (prev-position nil :transient t :accessor %rb-prev-position)
-   (prev-rotation nil :transient t :accessor %rb-prev-rotation))
+   (prev-rotation nil :transient t :accessor %rb-prev-rotation)
+   ;; (epoch mass collider params scale moments): %BODY-MOMENTS's answer while all of those hold
+   (moments-cache nil :transient t :accessor %rb-moments-cache))
   (:documentation "Makes its object move by forces, gravity and collisions."))
 
 (defvar *collider-ids* 0)
@@ -66,7 +68,10 @@
   ((is-trigger nil :documentation "Detects overlaps (ON-TRIGGER-*) without colliding.")
    (center (vec3) :documentation "The shape's middle, in the object's own space.")
    (friction 0.6) (bounciness 0.0)
-   (id 0 :transient t :accessor %collider-id)))
+   (id 0 :transient t :accessor %collider-id)
+   ;; (epoch . rigidbody) and (world-matrix params shape): what %BUILD-SHAPE found last, while still true
+   (rb-cache nil :transient t :accessor %collider-rb-cache)
+   (shape-cache nil :transient t :accessor %collider-shape-cache)))
 
 (defmethod initialize-instance :after ((c collider) &key)
   (setf (%collider-id c) (incf *collider-ids*)))
@@ -150,8 +155,10 @@
 
 ;;; ---- shapes: a collider as it is in the world this step ----------------------------------------------------------
 
+;; BOX: a box's numbers in one float vector, so the box tests run unboxed -- centre (0), axes (3, 6, 9), half extents
+;; (12), then its 8 corners (15 ...), x y z each.
 (defstruct (shape (:constructor %make-shape))
-  kind collider rb body center axes half radius a b normal d lo hi (layer 0) trigger (friction 0.6) (bounce 0.0))
+  kind collider rb body center axes half radius a b normal d lo hi (layer 0) trigger (friction 0.6) (bounce 0.0) box)
 
 (defun %axis-vec (axis) (ecase axis (:x (vec3 1 0 0)) (:y (vec3 0 1 0)) (:z (vec3 0 0 1))))
 (defun %axis-index (axis) (ecase axis (:x 0) (:y 1) (:z 2)))
@@ -165,50 +172,108 @@
 
 (defun %box-shape (s center axes half)
   (setf (shape-kind s) :box (shape-center s) center (shape-axes s) axes (shape-half s) half)
-  (let ((e (vec3)))
+  (let ((e (vec3)) (f (make-array 39 :element-type 'single-float :initial-element 0.0)))
     (dotimes (i 3)
-      (setf (aref e i) (loop for ax in axes for j from 0 sum (* (abs (aref ax i)) (aref half j)))))
-    (setf (shape-lo s) (v- center e) (shape-hi s) (v+ center e)))
+      (setf (aref e i) (loop for ax in axes for j from 0 sum (* (abs (aref ax i)) (aref half j)))
+            (aref f i) (f (aref center i)) (aref f (+ 12 i)) (f (aref half i)))
+      (loop for ax in axes for j from 0 do (setf (aref f (+ 3 (* 3 j) i)) (f (aref ax i)))))
+    (%box-corners f)
+    (setf (shape-lo s) (v- center e) (shape-hi s) (v+ center e) (shape-box s) f))
   s)
+
+(defun %box-corners (f)
+  "F's corners, centre +/- each half extent along its axis, into F from 15."
+  (declare (type vec f))
+  (let ((k 15))
+    (declare (type fixnum k))
+    (dolist (sx '(-1.0 1.0) f)
+      (dolist (sy '(-1.0 1.0))
+        (dolist (sz '(-1.0 1.0))
+          (let ((a (* sx (aref f 12))) (b (* sy (aref f 13))) (c (* sz (aref f 14))))
+            (declare (type single-float a b c))
+            (dotimes (i 3)
+              (setf (aref f (+ k i)) (+ (aref f i) (* a (aref f (+ 3 i))) (* b (aref f (+ 6 i))) (* c (aref f (+ 9 i)))))))
+          (incf k 3))))))
 
 (defun %sphere-shape (s center r)
   (setf (shape-kind s) :sphere (shape-center s) center (shape-radius s) r
         (shape-lo s) (v- center (vec3 r r r)) (shape-hi s) (v+ center (vec3 r r r)))
   s)
 
+(defun %collider-rb (c)
+  "C's rigidbody (its own object's or the nearest parent's), cached until a component or a parent changes anywhere."
+  (let ((e (%collider-rb-cache c)))
+    (if (and e (eql (car e) *structure-epoch*))
+        (cdr e)
+        (let ((rb (get-component-in-parent c 'rigidbody)))
+          (setf (%collider-rb-cache c) (cons *structure-epoch* rb))
+          rb))))
+
+(defun %collider-params (c)
+  "C's own shape numbers -- its centre and size -- as a float vector, to tell whether they changed."
+  (let ((ctr (collider-center c)))
+    (flet ((v (&rest xs) (let ((v (make-array (+ 3 (length xs)) :element-type 'single-float)))
+                           (setf (aref v 0) (f (vx ctr)) (aref v 1) (f (vy ctr)) (aref v 2) (f (vz ctr)))
+                           (loop for x in xs for i from 3 do (setf (aref v i) (f x)))
+                           v)))
+      (etypecase c
+        (sphere-collider (v (sphere-collider-radius c)))
+        (box-collider (let ((z (box-collider-size c))) (v (vx z) (vy z) (vz z))))
+        (capsule-collider (v (capsule-collider-radius c) (capsule-collider-height c)
+                             (if (typep c 'character-controller) -1 (%axis-index (capsule-collider-axis c)))))
+        (plane-collider (v))))))
+
+(defun %same-floats-p (a b)
+  (declare (type vec a b))
+  (and (= (length a) (length b)) (dotimes (i (length a) t) (unless (= (aref a i) (aref b i)) (return nil)))))
+
+(defun %shape-geometry (c go m)
+  "C's shape in the world, as a SHAPE of its geometry only -- remade when its object's world matrix (a new object
+   whenever it moves) or its own numbers change, else last step's."
+  (let ((cache (%collider-shape-cache c)) (params (%collider-params c)))
+    (if (and cache (eq (first cache) m) (%same-floats-p (second cache) params))
+        (third cache)
+        (let* ((rot (world-rotation go)) (sc (lossy-scale go))
+               (center (mat4-point m (collider-center c)))
+               (s (%make-shape)))
+          (etypecase c
+            (sphere-collider
+             (%sphere-shape s center (* (sphere-collider-radius c) (max (abs (vx sc)) (abs (vy sc)) (abs (vz sc))))))
+            (box-collider
+             (let ((size (box-collider-size c)))
+               (%box-shape s center
+                           (list (quat-rotate rot (vec3 1 0 0)) (quat-rotate rot (vec3 0 1 0)) (quat-rotate rot (vec3 0 0 1)))
+                           (vec3 (abs (* 0.5 (vx size) (vx sc))) (abs (* 0.5 (vy size) (vy sc))) (abs (* 0.5 (vz size) (vz sc)))))))
+            (character-controller
+             (let* ((r (* (capsule-collider-radius c) (max (abs (vx sc)) (abs (vz sc)))))
+                    (half (max 0.0 (- (* 0.5 (capsule-collider-height c) (abs (vy sc))) r))))
+               (%capsule-shape s center (vec3 0 1 0) half r)))
+            (capsule-collider
+             (let* ((i (%axis-index (capsule-collider-axis c)))
+                    (others (loop for k below 3 unless (= k i) collect (abs (aref sc k))))
+                    (r (* (capsule-collider-radius c) (reduce #'max others)))
+                    (half (max 0.0 (- (* 0.5 (capsule-collider-height c) (abs (aref sc i))) r))))
+               (%capsule-shape s center (vnormalize (quat-rotate rot (%axis-vec (capsule-collider-axis c)))) half r)))
+            (plane-collider
+             (let ((n (vnormalize (quat-rotate rot (vec3 0 1 0)))))
+               (setf (shape-kind s) :plane (shape-center s) center (shape-normal s) n (shape-d s) (- (vdot n center))
+                     (shape-lo s) (vec3 most-negative-single-float most-negative-single-float most-negative-single-float)
+                     (shape-hi s) (vec3 most-positive-single-float most-positive-single-float most-positive-single-float)))))
+          (setf (%collider-shape-cache c) (list m params s))
+          s))))
+
 (defun %build-shape (c &optional states)
-  "C as a shape in the world now; its body's state from STATES (a hash of rigidbody -> state) if given."
-  (let* ((go (game-object-of c)) (m (world-matrix go)) (rot (world-rotation go)) (sc (lossy-scale go))
-         (center (mat4-point m (collider-center c)))
-         (rb (get-component-in-parent c 'rigidbody))
-         (rb (and rb (not (%component-destroyed rb)) rb))
-         (s (%make-shape :collider c :rb rb :body (and rb states (gethash rb states))
-                         :layer (layer go) :trigger (collider-is-trigger c)
-                         :friction (collider-friction c) :bounce (collider-bounciness c))))
-    (etypecase c
-      (sphere-collider
-       (%sphere-shape s center (* (sphere-collider-radius c) (max (abs (vx sc)) (abs (vy sc)) (abs (vz sc))))))
-      (box-collider
-       (let ((size (box-collider-size c)))
-         (%box-shape s center
-                     (list (quat-rotate rot (vec3 1 0 0)) (quat-rotate rot (vec3 0 1 0)) (quat-rotate rot (vec3 0 0 1)))
-                     (vec3 (abs (* 0.5 (vx size) (vx sc))) (abs (* 0.5 (vy size) (vy sc))) (abs (* 0.5 (vz size) (vz sc)))))))
-      (character-controller
-       (let* ((r (* (capsule-collider-radius c) (max (abs (vx sc)) (abs (vz sc)))))
-              (half (max 0.0 (- (* 0.5 (capsule-collider-height c) (abs (vy sc))) r))))
-         (%capsule-shape s center (vec3 0 1 0) half r)))
-      (capsule-collider
-       (let* ((i (%axis-index (capsule-collider-axis c)))
-              (others (loop for k below 3 unless (= k i) collect (abs (aref sc k))))
-              (r (* (capsule-collider-radius c) (reduce #'max others)))
-              (half (max 0.0 (- (* 0.5 (capsule-collider-height c) (abs (aref sc i))) r))))
-         (%capsule-shape s center (vnormalize (quat-rotate rot (%axis-vec (capsule-collider-axis c)))) half r)))
-      (plane-collider
-       (let ((n (vnormalize (quat-rotate rot (vec3 0 1 0)))))
-         (setf (shape-kind s) :plane (shape-center s) center (shape-normal s) n (shape-d s) (- (vdot n center))
-               (shape-lo s) (vec3 most-negative-single-float most-negative-single-float most-negative-single-float)
-               (shape-hi s) (vec3 most-positive-single-float most-positive-single-float most-positive-single-float)))))
-    s))
+  "C as a shape in the world now; its body's state from STATES (a hash of rigidbody -> state) if given.  Its
+   geometry is shared with the collider's cache: nothing changes a shape's vectors."
+  (let* ((go (game-object-of c)) (g (%shape-geometry c go (world-matrix go)))
+         (rb (%collider-rb c))
+         (rb (and rb (not (%component-destroyed rb)) rb)))
+    (%make-shape :collider c :rb rb :body (and rb states (gethash rb states))
+                 :layer (layer go) :trigger (collider-is-trigger c)
+                 :friction (collider-friction c) :bounce (collider-bounciness c)
+                 :kind (shape-kind g) :center (shape-center g) :axes (shape-axes g) :half (shape-half g)
+                 :radius (shape-radius g) :a (shape-a g) :b (shape-b g) :normal (shape-normal g) :d (shape-d g)
+                 :lo (shape-lo g) :hi (shape-hi g) :box (shape-box g))))
 
 (defun collider-attached-rigidbody (c) (get-component-in-parent c 'rigidbody))
 
@@ -236,22 +301,6 @@
   (let ((l (%box-local box p)) (h (shape-half box)))
     (%box-world box (vec3 (clampf (vx l) (- (vx h)) (vx h)) (clampf (vy l) (- (vy h)) (vy h))
                           (clampf (vz l) (- (vz h)) (vz h))))))
-
-(defun %box-vertices (box)
-  (let ((h (shape-half box)) (out '()))
-    (dolist (sx '(-1 1) out)
-      (dolist (sy '(-1 1))
-        (dolist (sz '(-1 1))
-          (push (%box-world box (vec3 (* sx (vx h)) (* sy (vy h)) (* sz (vz h)))) out))))))
-
-(defun %box-radius (box n)
-  "How far BOX reaches along the unit direction N from its centre."
-  (let ((h (shape-half box)) (ax (shape-axes box)))
-    (+ (* (vx h) (abs (vdot n (first ax)))) (* (vy h) (abs (vdot n (second ax)))) (* (vz h) (abs (vdot n (third ax)))))))
-
-(defun %box-inside-p (box p tol)
-  (let ((l (%box-local box p)) (h (shape-half box)))
-    (dotimes (i 3 t) (when (> (abs (aref l i)) (+ (aref h i) tol)) (return nil)))))
 
 (defun %sphere-box (c r box)
   (let* ((p (%box-local box c)) (h (shape-half box))
@@ -301,39 +350,113 @@
         (cond ((null same) (push c out))
               ((> (third c) (third same)) (setf (third same) (third c))))))))
 
+(defun %box-plane (f n d)
+  "The corners of the box F below the plane N.x + D = 0."
+  (declare (type vec f n) (type single-float d))
+  (let ((out '()) (nn nil))
+    (loop for k from 15 below 39 by 3
+          do (let ((dist (+ (* (aref n 0) (aref f k)) (* (aref n 1) (aref f (+ k 1))) (* (aref n 2) (aref f (+ k 2))) d)))
+               (declare (type single-float dist))
+               (when (< dist 0.0)
+                 (unless nn (setf nn (vneg n)))
+                 (push (list (%vec (aref f k) (aref f (+ k 1)) (aref f (+ k 2))) nn (- dist)) out))))
+    out))
+
+(defun %box-sat (fa fb)
+  "Separating axes between boxes FA and FB: NIL if one separates them, else (values depth nx ny nz face-p) of the
+   least overlap -- a face axis unless an edge axis is clearly shallower (face contacts are steadier).  The normal
+   points from A toward B."
+  (declare (type vec fa fb))
+  (let ((dx (- (aref fb 0) (aref fa 0))) (dy (- (aref fb 1) (aref fa 1))) (dz (- (aref fb 2) (aref fa 2)))
+        (fd most-positive-single-float) (fx 0.0) (fy 0.0) (fz 0.0)
+        (ed most-positive-single-float) (ex 0.0) (ey 0.0) (ez 0.0))
+    (declare (type single-float dx dy dz fd fx fy fz ed ex ey ez))
+    (macrolet ((radius (f lx ly lz)
+                 `(+ (* (aref ,f 12) (abs (+ (* ,lx (aref ,f 3)) (* ,ly (aref ,f 4)) (* ,lz (aref ,f 5)))))
+                     (* (aref ,f 13) (abs (+ (* ,lx (aref ,f 6)) (* ,ly (aref ,f 7)) (* ,lz (aref ,f 8)))))
+                     (* (aref ,f 14) (abs (+ (* ,lx (aref ,f 9)) (* ,ly (aref ,f 10)) (* ,lz (aref ,f 11)))))))
+               (axis (x y z face)
+                 `(let ((len (sqrt (+ (* ,x ,x) (* ,y ,y) (* ,z ,z)))))
+                    (declare (type single-float len))
+                    (when (> len 1e-5)
+                      (let* ((lx (/ ,x len)) (ly (/ ,y len)) (lz (/ ,z len))
+                             (dl (+ (* dx lx) (* dy ly) (* dz lz)))
+                             (overlap (- (+ (radius fa lx ly lz) (radius fb lx ly lz)) (abs dl)))
+                             (sg (if (< dl 0.0) -1.0 1.0)))
+                        (declare (type single-float lx ly lz dl overlap sg))
+                        (when (< overlap 0.0) (return-from %box-sat nil))
+                        ,(if face
+                             `(when (< overlap fd) (setf fd overlap fx (* sg lx) fy (* sg ly) fz (* sg lz)))
+                             `(when (< overlap ed) (setf ed overlap ex (* sg lx) ey (* sg ly) ez (* sg lz))))))))
+               (cross (i j)
+                 `(axis (- (* (aref fa ,(+ i 1)) (aref fb ,(+ j 2))) (* (aref fa ,(+ i 2)) (aref fb ,(+ j 1))))
+                        (- (* (aref fa ,(+ i 2)) (aref fb ,j)) (* (aref fa ,i) (aref fb ,(+ j 2))))
+                        (- (* (aref fa ,i) (aref fb ,(+ j 1))) (* (aref fa ,(+ i 1)) (aref fb ,j)))
+                        nil)))
+      (axis (aref fa 3) (aref fa 4) (aref fa 5) t)
+      (axis (aref fa 6) (aref fa 7) (aref fa 8) t)
+      (axis (aref fa 9) (aref fa 10) (aref fa 11) t)
+      (axis (aref fb 3) (aref fb 4) (aref fb 5) t)
+      (axis (aref fb 6) (aref fb 7) (aref fb 8) t)
+      (axis (aref fb 9) (aref fb 10) (aref fb 11) t)
+      (cross 3 3) (cross 3 6) (cross 3 9) (cross 6 3) (cross 6 6) (cross 6 9) (cross 9 3) (cross 9 6) (cross 9 9))
+    (if (< ed (- (* 0.95 fd) 0.01))
+        (values ed ex ey ez nil)
+        (values fd fx fy fz t))))
+
+(defun %box-inside (f x y z tol)
+  "Whether the point X Y Z is in the box F, grown by TOL."
+  (declare (type vec f) (type single-float x y z tol))
+  (let ((px (- x (aref f 0))) (py (- y (aref f 1))) (pz (- z (aref f 2))))
+    (declare (type single-float px py pz))
+    (and (<= (abs (+ (* px (aref f 3)) (* py (aref f 4)) (* pz (aref f 5)))) (+ (aref f 12) tol))
+         (<= (abs (+ (* px (aref f 6)) (* py (aref f 7)) (* pz (aref f 8)))) (+ (aref f 13) tol))
+         (<= (abs (+ (* px (aref f 9)) (* py (aref f 10)) (* pz (aref f 11)))) (+ (aref f 14) tol)))))
+
+(defun %box-reach (f nx ny nz)
+  "How far the box F reaches from its centre along the unit direction N."
+  (declare (type vec f) (type single-float nx ny nz))
+  (+ (* (aref f 12) (abs (+ (* nx (aref f 3)) (* ny (aref f 4)) (* nz (aref f 5)))))
+     (* (aref f 13) (abs (+ (* nx (aref f 6)) (* ny (aref f 7)) (* nz (aref f 8)))))
+     (* (aref f 14) (abs (+ (* nx (aref f 9)) (* ny (aref f 10)) (* nz (aref f 11)))))))
+
+(defun %box-corners-in (from into n nx ny nz edge sign depth out)
+  "Push (point N depth) onto OUT for each corner of FROM inside INTO and past EDGE along N (SIGN 1: above it, -1:
+   below), the depth no more than DEPTH."
+  (declare (type vec from into) (type single-float nx ny nz edge sign depth))
+  (loop for k from 15 below 39 by 3
+        do (let ((x (aref from k)) (y (aref from (+ k 1))) (z (aref from (+ k 2))))
+             (declare (type single-float x y z))
+             (when (%box-inside into x y z 0.01)
+               (let ((dp (* sign (- (+ (* nx x) (* ny y) (* nz z)) edge))))
+                 (declare (type single-float dp))
+                 (when (> dp 0.0) (push (list (%vec x y z) n (min dp depth)) out))))))
+  out)
+
 (defun %box-box (a b)
-  (let* ((d (v- (shape-center b) (shape-center a)))
-         (best-depth most-positive-single-float) (best-n nil) (face-depth most-positive-single-float) (face-n nil))
-    (flet ((axis (l face)
-             (let ((len (vlength l)))
-               (when (> len 1e-5)
-                 (let* ((l (v/ l len)) (ra (%box-radius a l)) (rb (%box-radius b l)) (dl (vdot d l))
-                        (overlap (- (+ ra rb) (abs dl))))
-                   (when (< overlap 0) (return-from %box-box nil))
-                   (let ((n (if (minusp dl) (vneg l) l)))
-                     (if face
-                         (when (< overlap face-depth) (setf face-depth overlap face-n n))
-                         (when (< overlap best-depth) (setf best-depth overlap best-n n)))))))))
-      (dolist (x (shape-axes a)) (axis x t))
-      (dolist (x (shape-axes b)) (axis x t))
-      (dolist (x (shape-axes a)) (dolist (y (shape-axes b)) (axis (vcross x y) nil))))
-    ;; an edge axis only when clearly shallower: face contacts are steadier
-    (let* ((use-edge (and best-n (< best-depth (- (* 0.95 face-depth) 0.01))))
-           (n (if use-edge best-n face-n)) (depth (if use-edge best-depth face-depth))
-           (min-b (- (vdot n (shape-center b)) (%box-radius b n)))
-           (max-a (+ (vdot n (shape-center a)) (%box-radius a n)))
-           (out '()))
-      (dolist (v (%box-vertices a))
-        (when (%box-inside-p b v 0.01)
-          (let ((dp (- (vdot n v) min-b))) (when (> dp 0) (push (list v n (min dp depth)) out)))))
-      (dolist (v (%box-vertices b))
-        (when (%box-inside-p a v 0.01)
-          (let ((dp (- max-a (vdot n v)))) (when (> dp 0) (push (list v n (min dp depth)) out)))))
-      (or (%dedupe out)
-          ;; edge against edge: between the deepest corners
-          (let ((sa (reduce (lambda (p q) (if (> (vdot n p) (vdot n q)) p q)) (%box-vertices a)))
-                (sb (reduce (lambda (p q) (if (< (vdot n p) (vdot n q)) p q)) (%box-vertices b))))
-            (list (list (v* (v+ sa sb) 0.5) n depth)))))))
+  (let ((fa (shape-box a)) (fb (shape-box b)))
+    (declare (type vec fa fb))
+    (multiple-value-bind (depth nx ny nz) (%box-sat fa fb)
+      (when depth
+        (let* ((nx (f nx)) (ny (f ny)) (nz (f nz)) (depth (f depth)) (n (%vec nx ny nz))
+               (min-b (- (+ (* nx (aref fb 0)) (* ny (aref fb 1)) (* nz (aref fb 2))) (%box-reach fb nx ny nz)))
+               (max-a (+ (+ (* nx (aref fa 0)) (* ny (aref fa 1)) (* nz (aref fa 2))) (%box-reach fa nx ny nz)))
+               (out (%box-corners-in fb fa n nx ny nz max-a -1.0 depth
+                                     (%box-corners-in fa fb n nx ny nz min-b 1.0 depth '()))))
+          (or (%dedupe out)
+              ;; edge against edge: between the deepest corners
+              (flet ((deepest (f sign)
+                       (declare (type vec f) (type single-float sign))
+                       (let ((best 15) (bd most-negative-single-float))
+                         (loop for k from 15 below 39 by 3
+                               do (let ((v (* sign (+ (* nx (aref f k)) (* ny (aref f (+ k 1))) (* nz (aref f (+ k 2)))))))
+                                    (when (> v bd) (setf bd v best k))))
+                         best)))
+                (let ((ka (deepest fa 1.0)) (kb (deepest fb -1.0)))
+                  (list (list (%vec (* 0.5 (+ (aref fa ka) (aref fb kb)))
+                                    (* 0.5 (+ (aref fa (+ ka 1)) (aref fb (+ kb 1))))
+                                    (* 0.5 (+ (aref fa (+ ka 2)) (aref fb (+ kb 2)))))
+                              n depth))))))))))
 
 (defun %capsule-box (cap box)
   (let ((r (shape-radius cap)) (a (shape-a cap)) (b (shape-b cap)) (out '()))
@@ -369,10 +492,7 @@
         (:box
          (ecase (shape-kind b)
            (:box (%box-box a b))
-           (:plane (let ((n (shape-normal b)) (out '()))
-                     (dolist (v (%box-vertices a) out)
-                       (let ((dist (+ (vdot n v) (shape-d b))))
-                         (when (< dist 0) (push (list v (vneg n) (- dist)) out))))))))
+           (:plane (%box-plane (shape-box a) (shape-normal b) (f (shape-d b))))))
         (:plane nil))))
 
 ;;; ---- bodies as the solver sees them ------------------------------------------------------------------------------
@@ -383,24 +503,46 @@
 
 (defun %world-inverse-inertia (q inv-i out)
   "OUT (9 floats) := R diag(INV-I) R^T, R the rotation Q: the world inverse inertia, row-major."
-  (let ((cols (list (quat-rotate q (vec3 1 0 0)) (quat-rotate q (vec3 0 1 0)) (quat-rotate q (vec3 0 0 1)))))
-    (dotimes (i 3 out)
-      (dotimes (j 3)
-        (setf (aref out (+ (* 3 i) j))
-              (loop for col in cols for k from 0
-                    sum (* (aref col i) (aref inv-i k) (aref col j)) of-type single-float))))))
+  (declare (type vec q inv-i out))
+  (let* ((x (aref q 0)) (y (aref q 1)) (z (aref q 2)) (w (aref q 3))
+         (r00 (- 1.0 (* 2.0 (+ (* y y) (* z z))))) (r01 (* 2.0 (- (* x y) (* z w)))) (r02 (* 2.0 (+ (* x z) (* y w))))
+         (r10 (* 2.0 (+ (* x y) (* z w)))) (r11 (- 1.0 (* 2.0 (+ (* x x) (* z z))))) (r12 (* 2.0 (- (* y z) (* x w))))
+         (r20 (* 2.0 (- (* x z) (* y w)))) (r21 (* 2.0 (+ (* y z) (* x w)))) (r22 (- 1.0 (* 2.0 (+ (* x x) (* y y)))))
+         (d0 (aref inv-i 0)) (d1 (aref inv-i 1)) (d2 (aref inv-i 2)))
+    (declare (type single-float x y z w r00 r01 r02 r10 r11 r12 r20 r21 r22 d0 d1 d2))
+    (macrolet ((e (i j)
+                 (flet ((r (a b) (intern (format nil "R~D~D" a b) (symbol-package 'r00))))
+                   `(+ (* ,(r i 0) d0 ,(r j 0)) (* ,(r i 1) d1 ,(r j 1)) (* ,(r i 2) d2 ,(r j 2))))))
+      (setf (aref out 0) (e 0 0) (aref out 1) (e 0 1) (aref out 2) (e 0 2)
+            (aref out 3) (e 1 0) (aref out 4) (e 1 1) (aref out 5) (e 1 2)
+            (aref out 6) (e 2 0) (aref out 7) (e 2 1) (aref out 8) (e 2 2)))
+    out))
 
 (defun %iapply (q inv-i v)
   "The world-space inverse inertia (diagonal INV-I in the body's axes, turned by Q) times V."
   (quat-rotate q (v*v inv-i (quat-rotate (quat-conjugate q) v))))
 
 (defun %body-moments (rb)
-  "RB's principal moments of inertia, from its first collider (a 0.5 sphere if it has none)."
-  (let* ((m (max 1e-6 (rigidbody-mass rb)))
-         (col (find-if (lambda (c) (and (not (typep c 'plane-collider))
-                                        (eq (get-component-in-parent c 'rigidbody) rb)))
-                       (get-components-in-children rb 'collider)))
+  "RB's principal moments of inertia, from its first collider (a 0.5 sphere if it has none): remembered until a
+   component or parent changes anywhere, or its mass, that collider's numbers or its scale do."
+  (let* ((cache (%rb-moments-cache rb))
+         (col (if (and cache (eql (first cache) *structure-epoch*))
+                  (third cache)
+                  (find-if (lambda (c) (and (not (typep c 'plane-collider)) (eq (%collider-rb c) rb)))
+                           (get-components-in-children rb 'collider))))
+         (mass (f (rigidbody-mass rb)))
+         (params (and col (%collider-params col)))
          (sc (if col (lossy-scale col) (vec3 1 1 1))))
+    (if (and cache (eql (first cache) *structure-epoch*) (= (second cache) mass)
+             (or (null col) (%same-floats-p (fourth cache) params)) (%same-floats-p (fifth cache) sc))
+        (sixth cache)
+        (let ((i (%body-moments-of rb col mass sc)))
+          (setf (%rb-moments-cache rb) (list *structure-epoch* mass col params sc i))
+          i))))
+
+(defun %body-moments-of (rb col mass sc)
+  (declare (ignore rb))
+  (let* ((m (max 1e-6 mass)))
     (typecase col
       (box-collider
        (let ((x (abs (* (vx sc) (vx (box-collider-size col)))))
@@ -429,7 +571,7 @@
   (dolist (a axes v) (setf (aref v (%axis-index a)) 0.0)))
 
 (defun %prepare-body (rb w dt)
-  (let* ((x (world-position rb)) (q (quat-normalize (world-rotation rb))) (bs (%make-bs :rb rb :x x :q q)))
+  (let* ((x (world-position rb)) (q (%quat-normalize (world-rotation rb))) (bs (%make-bs :rb rb :x x :q q)))
     (if (rigidbody-is-kinematic rb)
         (let ((px (%rb-prev-position rb)) (pq (%rb-prev-rotation rb)))
           (setf (bs-kinematic bs) t
@@ -440,18 +582,35 @@
                               (vec3)))
           (setf (%rb-prev-position rb) x (%rb-prev-rotation rb) q
                 (rigidbody-velocity rb) (vcopy (bs-v bs)) (rigidbody-angular-velocity rb) (vcopy (bs-w bs))))
-        (let* ((m (rigidbody-mass rb)) (invm (if (> m 1e-9) (/ 1.0 m) 0.0)) (inv-i (%inv-moments rb))
-               (v (v+ (rigidbody-velocity rb)
-                      (v* (v+ (if (rigidbody-use-gravity rb) (pw-gravity w) (vec3)) (v* (%rb-force rb) invm)) dt)))
-               (av (v+ (rigidbody-angular-velocity rb) (v* (%iapply q inv-i (%rb-torque rb)) dt))))
-          (setf v (v* v (/ 1.0 (+ 1.0 (* dt (rigidbody-drag rb)))))
-                av (v* av (/ 1.0 (+ 1.0 (* dt (rigidbody-angular-drag rb))))))
+        (let* ((m (f (rigidbody-mass rb))) (invm (if (> m 1e-9) (/ 1.0 m) 0.0)) (inv-i (%inv-moments rb))
+               (iw (%world-inverse-inertia q inv-i (bs-iw bs)))
+               (v (%step-velocity (rigidbody-velocity rb) (and (rigidbody-use-gravity rb) (pw-gravity w))
+                                  (%rb-force rb) invm nil dt (f (rigidbody-drag rb))))
+               (av (%step-velocity (rigidbody-angular-velocity rb) nil (%rb-torque rb) 0.0 iw dt
+                                   (f (rigidbody-angular-drag rb)))))
           (%freeze v (rigidbody-freeze-position rb))
           (%freeze av (rigidbody-freeze-rotation rb))
           (setf (bs-invm bs) invm (bs-inv-i bs) inv-i (bs-v bs) v (bs-w bs) av
-                (%rb-force rb) (vec3) (%rb-torque rb) (vec3))
-          (%world-inverse-inertia q inv-i (bs-iw bs))))
+                (%rb-force rb) (vec3) (%rb-torque rb) (vec3))))
     bs))
+
+(defun %step-velocity (v0 g push s m dt drag)
+  "A fresh velocity: V0, plus G (or none) and PUSH scaled by S -- or, given M (9 floats, row-major), M times PUSH --
+   over DT, then damped by DRAG.  The vectors may be any 3 numbers."
+  (declare (type single-float s dt drag))
+  (let ((px (f (elt push 0))) (py (f (elt push 1))) (pz (f (elt push 2))))
+    (declare (type single-float px py pz))
+    (if m
+        (let ((m m))
+          (declare (type vec m))
+          (psetf px (+ (* (aref m 0) px) (* (aref m 1) py) (* (aref m 2) pz))
+                 py (+ (* (aref m 3) px) (* (aref m 4) py) (* (aref m 5) pz))
+                 pz (+ (* (aref m 6) px) (* (aref m 7) py) (* (aref m 8) pz))))
+        (setf px (* px s) py (* py s) pz (* pz s)))
+    (when g (setf px (+ px (f (elt g 0))) py (+ py (f (elt g 1))) pz (+ pz (f (elt g 2)))))
+    (let ((k (/ 1.0 (+ 1.0 (* dt drag)))))
+      (declare (type single-float k))
+      (%vec (* k (+ (f (elt v0 0)) (* px dt))) (* k (+ (f (elt v0 1)) (* py dt))) (* k (+ (f (elt v0 2)) (* pz dt)))))))
 
 ;; A contact's three rows -- its normal and two tangents -- each precomputed once, where it is made: the direction D,
 ;; RA x D and RB x D, the inverse inertias times those (how the bodies turn for a unit impulse), so that each of the
@@ -459,19 +618,27 @@
 ;; D (0), RA x D (3), RB x D (6), IA (RA x D) (9), IB (RB x D) (12).
 
 (defconstant +row+ 15)
-(defvar +zero3+ (make-array 3 :element-type 'single-float :initial-element 0.0))
 
 (defun %dynamic-p (bs) (and bs (not (bs-kinematic bs))))
 
 (defun %row (j o bs r d sign)
   "Row O of J for the body BS (A when SIGN is 0, B when 1) at R from its centre, direction D: its terms, and its part
    of the effective mass."
-  (let* ((rxd (vcross r d)) (ix (if (%dynamic-p bs) (%m3* (bs-iw bs) rxd) +zero3+)))
-    (dotimes (i 3)
-      (setf (aref j (+ o i)) (aref d i)
-            (aref j (+ o 3 (* 3 sign) i)) (aref rxd i)
-            (aref j (+ o 9 (* 3 sign) i)) (aref ix i)))
-    (if (%dynamic-p bs) (+ (bs-invm bs) (vdot rxd ix)) 0.0)))
+  (declare (type vec j r d) (type fixnum o sign))
+  (let ((p (+ o 3 (* 3 sign))) (q (+ o 9 (* 3 sign))))
+    (declare (type fixnum p q))
+    (setf (aref j o) (aref d 0) (aref j (+ o 1)) (aref d 1) (aref j (+ o 2)) (aref d 2)
+          (aref j p) (- (* (aref r 1) (aref d 2)) (* (aref r 2) (aref d 1)))
+          (aref j (+ p 1)) (- (* (aref r 2) (aref d 0)) (* (aref r 0) (aref d 2)))
+          (aref j (+ p 2)) (- (* (aref r 0) (aref d 1)) (* (aref r 1) (aref d 0))))
+    (if (%dynamic-p bs)
+        (let ((iw (bs-iw bs)) (invm (f (bs-invm bs))))
+          (declare (type vec iw) (type single-float invm))
+          (dotimes (i 3)
+            (setf (aref j (+ q i)) (+ (* (aref iw (* 3 i)) (aref j p)) (* (aref iw (+ (* 3 i) 1)) (aref j (+ p 1)))
+                                      (* (aref iw (+ (* 3 i) 2)) (aref j (+ p 2))))))
+          (+ invm (* (aref j p) (aref j q)) (* (aref j (+ p 1)) (aref j (+ q 1))) (* (aref j (+ p 2)) (aref j (+ q 2)))))
+        (progn (setf (aref j q) 0.0 (aref j (+ q 1)) 0.0 (aref j (+ q 2)) 0.0) 0.0))))
 
 (defun %m3* (m v)
   (declare (type vec m v))
@@ -510,7 +677,8 @@
 ;; and writes them unboxed: KN KT1 KT2 (the rows' effective masses), BIAS, JN JT1 JT2 (the impulses so far), MU, and
 ;; IMA IMB (the bodies' inverse masses, 0 unless dynamic).  VA WA VB WB: the bodies' velocity vectors -- a static
 ;; side's are +STILL+'s, which every impulse leaves at zero.
-(defstruct (ct (:constructor %make-ct)) a b ra rb n t1 t2 point va wa vb wb
+(defstruct (ct (:constructor %make-ct) (:constructor %new-ct (a b ra rb n t1 t2 point va wa vb wb)))
+  a b ra rb n t1 t2 point va wa vb wb
   (j (make-array (* 3 +row+) :element-type 'single-float :initial-element 0.0))
   (s (make-array 10 :element-type 'single-float :initial-element 0.0)))
 
@@ -523,25 +691,50 @@
 (defparameter *slop* 0.01)
 
 (defun %tangents (n)
-  (let ((t1 (vnormalize (if (> (abs (vx n)) 0.57) (vec3 (vy n) (- (vx n)) 0) (vec3 0 (vz n) (- (vy n)))))))
-    (values t1 (vcross n t1))))
+  "Two unit vectors at right angles to the unit vector N and to each other."
+  (declare (type vec n))
+  (let* ((nx (aref n 0)) (ny (aref n 1)) (nz (aref n 2))
+         (big (> (abs nx) 0.57))
+         (ax (if big ny 0.0)) (ay (if big (- nx) nz)) (az (if big 0.0 (- ny)))
+         (l (sqrt (+ (* ax ax) (* ay ay) (* az az))))
+         (il (if (< l 1e-12) 0.0 (/ 1.0 l)))
+         (tx (* ax il)) (ty (* ay il)) (tz (* az il)))
+    (declare (type single-float nx ny nz ax ay az l il tx ty tz))
+    (values (%vec tx ty tz)
+            (%vec (- (* ny tz) (* nz ty)) (- (* nz tx) (* nx tz)) (- (* nx ty) (* ny tx))))))
+
+(defun %offset (point bs)
+  "POINT from BS's centre (the zero vector if no body)."
+  (declare (type vec point))
+  (if bs
+      (let ((x (bs-x bs)))
+        (declare (type vec x))
+        (%vec (- (aref point 0) (aref x 0)) (- (aref point 1) (aref x 1)) (- (aref point 2) (aref x 2))))
+      (%vec 0.0 0.0 0.0)))
+
+(defun %friction (sa sb)
+  (let ((fa (max 0.0 (f (shape-friction sa)))) (fb (max 0.0 (f (shape-friction sb)))))
+    (declare (type single-float fa fb))
+    (sqrt (* fa fb))))
 
 (defun %inverse-or-0 (k) (if (> k 1e-12) (/ 1.0 k) 0.0))
 
 (defun %make-constraint (sa sb point n depth dt cache)
   (let* ((a (shape-body sa)) (b (shape-body sb))
-         (ra (if a (v- point (bs-x a)) (vec3))) (rb (if b (v- point (bs-x b)) (vec3))))
+         (ra (%offset point a)) (rb (%offset point b)))
     (multiple-value-bind (t1 t2) (%tangents n)
-      (let* ((c (%make-ct :a a :b b :ra ra :rb rb :n n :t1 t1 :t2 t2 :point point
-                          :va (if a (bs-v a) +still+) :wa (if a (bs-w a) +still+)
-                          :vb (if b (bs-v b) +still+) :wb (if b (bs-w b) +still+)))
+      (let* ((c (%new-ct a b ra rb n t1 t2 point
+                         (if a (bs-v a) +still+) (if a (bs-w a) +still+)
+                         (if b (bs-v b) +still+) (if b (bs-w b) +still+)))
              (j (ct-j c)) (s (ct-s c)))
-        (loop for d in (list n t1 t2) for o from 0 by +row+ for i from 0
-              do (setf (aref s i) (f (%inverse-or-0 (+ (%row j o a ra d 0) (%row j o b rb d 1))))))
-        (setf (aref s 7) (f (sqrt (* (max 0.0 (shape-friction sa)) (max 0.0 (shape-friction sb)))))
+        (declare (type vec j s))
+        (setf (aref s 0) (f (%inverse-or-0 (+ (%row j 0 a ra n 0) (%row j 0 b rb n 1))))
+              (aref s 1) (f (%inverse-or-0 (+ (%row j +row+ a ra t1 0) (%row j +row+ b rb t1 1))))
+              (aref s 2) (f (%inverse-or-0 (+ (%row j (* 2 +row+) a ra t2 0) (%row j (* 2 +row+) b rb t2 1)))))
+        (setf (aref s 7) (%friction sa sb)
               (aref s 8) (if (%dynamic-p a) (f (bs-invm a)) 0.0)
               (aref s 9) (if (%dynamic-p b) (f (bs-invm b)) 0.0))
-        (let* ((vn (%row-dv j 0 (ct-va c) (ct-wa c) (ct-vb c) (ct-wb c)))
+        (let* ((vn (%ct-vn c))
                (e (max (shape-bounce sa) (shape-bounce sb)))
                (rest (if (< vn -0.5) (* e (- vn)) 0.0)))
           (setf (aref s 3) (f (max rest (* (/ *baumgarte* dt) (max 0.0 (- depth *slop*)))))))
@@ -551,6 +744,13 @@
             (setf (aref s 4) (f (second old)) (aref s 5) (f (third old)) (aref s 6) (f (fourth old)))
             (%warm-start c)))
         c))))
+
+(defun %ct-vn (c)
+  "The bodies' relative velocity along C's normal."
+  (declare (type ct c))
+  (let ((j (ct-j c)) (va (ct-va c)) (wa (ct-wa c)) (vb (ct-vb c)) (wb (ct-wb c)))
+    (declare (type vec j va wa vb wb))
+    (%row-dv j 0 va wa vb wb)))
 
 (defun %warm-start (c)
   (declare (type ct c))
@@ -616,10 +816,28 @@
     (dolist (p planes) (dolist (s solids) (push (cons s p) out)))
     out))
 
-(defun %tell (go fn arg)
+(defvar *listeners* (cons -1 nil)
+  "(epoch . alist of class -> the collision functions its instances answer beyond the default),
+   redone when the scene's structure changes -- as UPDATE's callers are chosen when a component is added.")
+
+(defun %listens-p (c fn)
+  (unless (eql (car *listeners*) *structure-epoch*)
+    (setf *listeners* (cons *structure-epoch* nil)))
+  (let* ((class (class-of c)) (e (assoc class (cdr *listeners*) :test #'eq)))
+    (unless e
+      ;; asked with a stand-in COLLISION: a method may specialize the second argument no further than that
+      (setf e (cons class (loop with proto = (%make-collision)
+                                for g in (list #'on-collision-enter #'on-collision-stay #'on-collision-exit)
+                                when (> (length (compute-applicable-methods g (list c proto))) 1) collect g)))
+      (push e (cdr *listeners*)))
+    (member fn (cdr e) :test #'eq)))
+
+(defun %listeners (go fn &optional all)
+  "GO's live components that answer FN themselves, or ALL its live ones (a trigger's: its methods may specialize
+   on the other collider's class).  A fresh list: a callback may change GO's components."
   (when (and go (not (destroyed-p go)))
-    (dolist (c (copy-list (components go)))
-      (when (and (not (typep c 'transform)) (%live-p c)) (funcall fn c arg)))))
+    (loop for c in (components go)
+          when (and (or all (%listens-p c fn)) (not (typep c 'transform)) (%live-p c)) collect c)))
 
 (defun %targets (shape)
   (let* ((go (game-object-of (shape-collider shape))) (rb (shape-rb shape)) (bgo (and rb (game-object-of rb))))
@@ -640,14 +858,20 @@
                      :impulse imp)))
 
 (defun %callbacks (pair phase)
-  (if (pair-trigger pair)
-      (let ((fn (ecase phase (:enter #'on-trigger-enter) (:stay #'on-trigger-stay) (:exit #'on-trigger-exit))))
-        (dolist (go (%targets (pair-a pair))) (%tell go fn (shape-collider (pair-b pair))))
-        (dolist (go (%targets (pair-b pair))) (%tell go fn (shape-collider (pair-a pair)))))
-      (let ((fn (ecase phase (:enter #'on-collision-enter) (:stay #'on-collision-stay) (:exit #'on-collision-exit))))
-        (let ((ca (%collision-for pair t)) (cb (%collision-for pair nil)))
-          (dolist (go (%targets (pair-a pair))) (%tell go fn ca))
-          (dolist (go (%targets (pair-b pair))) (%tell go fn cb))))))
+  "Tell PAIR's two sides of PHASE; a side's COLLISION is made only if something there listens."
+  (flet ((tell (targets fn arg-fn &optional all)
+           (let ((arg nil) (made nil))
+             (dolist (go targets)
+               (dolist (c (%listeners go fn all))
+                 (unless made (setf arg (funcall arg-fn) made t))
+                 (when (%live-p c) (funcall fn c arg)))))))
+    (if (pair-trigger pair)
+        (let ((fn (ecase phase (:enter #'on-trigger-enter) (:stay #'on-trigger-stay) (:exit #'on-trigger-exit))))
+          (tell (%targets (pair-a pair)) fn (lambda () (shape-collider (pair-b pair))) t)
+          (tell (%targets (pair-b pair)) fn (lambda () (shape-collider (pair-a pair))) t))
+        (let ((fn (ecase phase (:enter #'on-collision-enter) (:stay #'on-collision-stay) (:exit #'on-collision-exit))))
+          (tell (%targets (pair-a pair)) fn (lambda () (%collision-for pair t)))
+          (tell (%targets (pair-b pair)) fn (lambda () (%collision-for pair nil)))))))
 
 (defun %spring-force (j)
   (let* ((rb (get-component j 'rigidbody)) (other (spring-joint-connected-body j))
@@ -708,7 +932,7 @@
                        (setf (rigidbody-velocity rb) (vcopy v) (rigidbody-angular-velocity rb) (vcopy av))
                        (setf (world-position rb) (v+ (bs-x bs) (v* v dt)))
                        (setf (world-rotation rb)
-                             (quat-normalize (v+ q (v* (quat* (quat (vx av) (vy av) (vz av) 0) q) (* 0.5 dt))))))))
+                             (%quat-normalize (v+ q (v* (quat* (quat (vx av) (vy av) (vz av) 0) q) (* 0.5 dt))))))))
                  states)
         ;; tell who touches whom
         (let ((prev (pw-pairs w)))

@@ -451,10 +451,41 @@ void line_fragment() { frag = color; }
 (defun %floats-of (&rest parts)
   "One single-float vector of PARTS: numbers and vectors."
   (let ((out (make-array (loop for p in parts sum (if (numberp p) 1 (length p))) :element-type 'single-float)) (i 0))
+    (declare (type (simple-array single-float (*)) out) (type fixnum i))
     (dolist (p parts out)
-      (if (numberp p)
-          (progn (setf (aref out i) (float p 1.0)) (incf i))
-          (loop for x across p do (setf (aref out i) (float x 1.0)) (incf i))))))
+      (cond ((numberp p) (setf (aref out i) (float p 1.0)) (incf i))
+            ;; a float vector, the usual part: a typed copy (an ACROSS loop is generic, so slow on Modus)
+            ;; spelled out: a compound TYPEP costs ~250 ns on Modus, this ~100 ns
+            ((and (vectorp p) (eq (array-element-type p) 'single-float) (not (adjustable-array-p p))
+                  (not (array-has-fill-pointer-p p)) (null (array-displacement p)))
+             (let ((v p))
+               (declare (type (simple-array single-float (*)) v))
+               (dotimes (k (length v)) (setf (aref out (+ i k)) (aref v k)))
+               (incf i (length v))))
+            (t (loop for x across p do (setf (aref out i) (float x 1.0)) (incf i)))))))
+
+;; The mesh draw's constants, the same layout %FLOATS-OF made of them (MODEL, its normal matrix,
+;; color, emission, 0, specular, shininess, two-sided, 0, tiling, offset) without its &REST and its
+;; per-part dispatch: a draw's cost on Modus.
+(defun %mesh-constants (model material)
+  (let ((out (make-array 48 :element-type 'single-float :initial-element 0.0))
+        (m model) (inv (mat4-inverse model)))
+    (declare (type (simple-array single-float (*)) out m inv))
+    (dotimes (k 16) (setf (aref out k) (aref m k)))
+    ;; the normal matrix, the inverse transposed as it is copied
+    (dotimes (r 4)
+      (dotimes (c 4) (setf (aref out (+ 16 (* r 4) c)) (aref inv (+ (* c 4) r)))))
+    (flet ((put (v at n)
+             (declare (type fixnum at n))
+             (dotimes (k (min n (length v))) (setf (aref out (+ at k)) (float (elt v k) 1.0)))))
+      (put (material-color material) 32 4)
+      (put (material-emission material) 36 3)
+      (setf (aref out 40) (float (material-specular material) 1.0)
+            (aref out 41) (float (material-shininess material) 1.0)
+            (aref out 42) (if (eq (material-cull material) :none) 1.0 0.0))
+      (put (material-tiling material) 44 2)
+      (put (material-offset material) 46 2))
+    out))
 
 (defun %frame-constants (frame view-projection)
   (let* ((lights (frame-lights frame))
@@ -569,12 +600,7 @@ void line_fragment() { frag = color; }
           (kiln-gpu:gpu-bind-texture pass (%upload-texture b tex) 0
                                      :filter (if (and tex (eq (texture-filter tex) :nearest)) :nearest :linear)
                                      :wrap (if (and tex (eq (texture-wrap tex) :clamp)) :clamp :repeat)))
-        (kiln-gpu:gpu-constants pass (%floats-of model (mat4-transpose (mat4-inverse model))
-                                                 (material-color material) (material-emission material) 0.0
-                                                 (material-specular material) (material-shininess material)
-                                                 (if (eq (material-cull material) :none) 1.0 0.0) 0.0
-                                                 (material-tiling material) (material-offset material))
-                                2)
+        (kiln-gpu:gpu-constants pass (%mesh-constants model material) 2)
         (if (gm-indexed g)
             (kiln-gpu:gpu-draw-indexed pass (gm-indices g) (gm-count g))
             (kiln-gpu:gpu-draw pass (gm-count g)))))))

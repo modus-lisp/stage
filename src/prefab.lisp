@@ -71,6 +71,7 @@
                          (slot-value tr 'local-scale) (vcopy (local-scale o)))
                    (when parent-tr
                      (setf (slot-value tr 'parent) parent-tr)
+                     (incf *structure-epoch*)
                      (setf (%children parent-tr) (append (%children parent-tr) (list tr)))))
                  (setf (gethash o map) c)
                  (dolist (comp (rest (components o)))

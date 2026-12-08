@@ -111,7 +111,8 @@
 
 (defcomponent mesh-renderer (renderer)
   ((mesh nil)
-   (material nil :documentation "NIL draws with the default material.")))
+   (material nil :documentation "NIL draws with the default material.")
+   (bounds-cache nil :transient t :accessor %bounds-cache)))
 
 (defcomponent line-renderer (renderer)
   ((points '() :documentation "A list of vec3s, joined in order.")
@@ -126,7 +127,15 @@
   (:documentation "The world box RENDERER covers, for culling; NIL never culls.")
   (:method ((r renderer)) nil)
   (:method ((r mesh-renderer))
-    (let ((m (mesh-renderer-mesh r))) (and m (aabb-transform (mesh-bounds m) (world-matrix r)))))
+    ;; remembered while the world matrix (a new object whenever the object moves) and the mesh's bounds (new
+    ;; when it changes) are the same objects: still things, and a frame's second eye, cost no transform
+    (let ((m (mesh-renderer-mesh r)))
+      (and m (let ((wm (world-matrix r)) (mb (mesh-bounds m)) (c (%bounds-cache r)))
+               (if (and c (eq (car c) wm) (eq (cadr c) mb))
+                   (cddr c)
+                   (let ((b (aabb-transform mb wm)))
+                     (setf (%bounds-cache r) (list* wm mb b))
+                     b))))))
   (:method ((r line-renderer))
     (let ((pts (line-renderer-points r)))
       (and pts (let ((b (aabb-from-points pts))) (if (line-renderer-world-space r) b (aabb-transform b (world-matrix r))))))))
