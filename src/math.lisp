@@ -35,7 +35,19 @@
 (defconstant +2pi+ (float (* 2 pi) 1.0))
 
 (declaim (inline f vec3 vx vy vz vw))
-(defun f (x) (float x 1.0))
+(defun f (x) (if (typep x 'single-float) x (float x 1.0)))
+
+(defmacro %vec (&rest xs)
+  "A fresh vector of the single-float expressions XS, stored as they are: no call, so the float locals around it
+   stay unboxed on Modus (where any call in a scope boxes them all)."
+  (let ((r (gensym "V")))
+    `(let ((,r (make-array ,(length xs) :element-type 'single-float)))
+       (declare (type vec ,r))
+       ,@(loop for x in xs for i from 0 collect `(setf (aref ,r ,i) ,x))
+       ,r)))
+
+;; Declarations: Modus compiles float arithmetic unboxed only when the operands' types are declared, and only the
+;; (TYPE VEC ...) form of a declaration counts (not (VEC ...), not THE) -- so the hot functions below say so.
 
 ;;; ---- scalars ----------------------------------------------------------------------------------------------------
 
@@ -86,10 +98,10 @@
 
 (defun vec3-p (x) (and (typep x '(simple-array single-float (*))) (= (length x) 3)))
 
-(defun vx (v) (aref v 0))
-(defun vy (v) (aref v 1))
-(defun vz (v) (aref v 2))
-(defun vw (v) (aref v 3))
+(defun vx (v) (declare (type vec v)) (aref v 0))
+(defun vy (v) (declare (type vec v)) (aref v 1))
+(defun vz (v) (declare (type vec v)) (aref v 2))
+(defun vw (v) (declare (type vec v)) (aref v 3))
 (defun (setf vx) (x v) (setf (aref v 0) (f x)))
 (defun (setf vy) (x v) (setf (aref v 1) (f x)))
 (defun (setf vz) (x v) (setf (aref v 2) (f x)))
@@ -103,6 +115,7 @@
   (let ((out (gensym)) (i (gensym)) (av (gensym)) (mv (loop for nil in more collect (gensym))))
     `(let* ((,av ,a) ,@(mapcar #'list mv more)
             (,out (make-array (length ,av) :element-type 'single-float)))
+       (declare (type vec ,av ,out ,@mv))
        (dotimes (,i (length ,av) ,out)
          (setf (aref ,out ,i)
                (f (let ((,a (aref ,av ,i)) ,@(loop for m in more for v in mv collect `(,m (aref ,v ,i)))) ,expr)))))))
@@ -111,17 +124,20 @@
   (let ((r (%vmap (a b) (+ a b)))) (dolist (m more r) (setf r (%vmap (r m) (+ r m))))))
 (defun v- (a &optional b) (if b (%vmap (a b) (- a b)) (%vmap (a) (- a))))
 (defun vneg (a) (%vmap (a) (- a)))
-(defun v* (a s) (if (numberp a) (let ((s0 a)) (%vmap (s) (* s s0))) (%vmap (a) (* a s))))
-(defun v/ (a s) (%vmap (a) (/ a s)))
+(defun v* (a s)
+  (if (numberp a)
+      (let ((s0 (f a))) (declare (type single-float s0)) (%vmap (s) (* s s0)))
+      (let ((s (f s))) (declare (type single-float s)) (%vmap (a) (* a s)))))
+(defun v/ (a s) (let ((s (f s))) (declare (type single-float s)) (%vmap (a) (/ a s))))
 (defun v*v (a b) (%vmap (a b) (* a b)))
 (defun vmin (a b) (%vmap (a b) (min a b)))
 (defun vmax (a b) (%vmap (a b) (max a b)))
-(defun vlerp (a b u) (%vmap (a b) (+ a (* (- b a) u))))
+(defun vlerp (a b u) (let ((u (f u))) (declare (type single-float u)) (%vmap (a b) (+ a (* (- b a) u)))))
 
-(defun vdot (a b) (let ((s 0.0)) (dotimes (i (length a) s) (incf s (* (aref a i) (aref b i))))))
+(defun vdot (a b) (declare (type vec a b)) (let ((s 0.0)) (dotimes (i (length a) s) (incf s (* (aref a i) (aref b i))))))
 (defun vlength-sq (a) (vdot a a))
 (defun vlength (a) (sqrt (vlength-sq a)))
-(defun vdistance-sq (a b) (let ((s 0.0)) (dotimes (i (length a) s) (let ((d (- (aref a i) (aref b i)))) (incf s (* d d))))))
+(defun vdistance-sq (a b) (declare (type vec a b)) (let ((s 0.0)) (dotimes (i (length a) s) (let ((d (- (aref a i) (aref b i)))) (incf s (* d d))))))
 (defun vdistance (a b) (sqrt (vdistance-sq a b)))
 
 (defun vnormalize (a)
@@ -129,9 +145,10 @@
   (let ((l (vlength a))) (if (< l 1e-12) (vzero (length a)) (v/ a l))))
 
 (defun vcross (a b)
-  (vec3 (- (* (vy a) (vz b)) (* (vz a) (vy b)))
-        (- (* (vz a) (vx b)) (* (vx a) (vz b)))
-        (- (* (vx a) (vy b)) (* (vy a) (vx b)))))
+  (declare (type vec a b))
+  (%vec (- (* (aref a 1) (aref b 2)) (* (aref a 2) (aref b 1)))
+        (- (* (aref a 2) (aref b 0)) (* (aref a 0) (aref b 2)))
+        (- (* (aref a 0) (aref b 1)) (* (aref a 1) (aref b 0)))))
 
 (defun vclamp-length (a max-length)
   (let ((l (vlength a))) (if (> l max-length) (v* a (/ max-length l)) (vcopy a))))
@@ -154,9 +171,11 @@
   (setf (aref v 0) (f x) (aref v 1) (f y) (aref v 2) (f z))
   (when w (setf (aref v 3) (f w)))
   v)
-(defun v+! (a b) (dotimes (i (length a) a) (incf (aref a i) (aref b i))))
-(defun v-! (a b) (dotimes (i (length a) a) (decf (aref a i) (aref b i))))
-(defun v*! (a s) (dotimes (i (length a) a) (setf (aref a i) (* (aref a i) (f s)))))
+(defun v+! (a b) (declare (type vec a b)) (dotimes (i (length a) a) (incf (aref a i) (aref b i))))
+(defun v-! (a b) (declare (type vec a b)) (dotimes (i (length a) a) (decf (aref a i) (aref b i))))
+(defun v*! (a s)
+  (let ((s (f s))) (declare (type vec a) (type single-float s))
+    (dotimes (i (length a) a) (setf (aref a i) (* (aref a i) s)))))
 
 ;; fresh each call: a vector handed out is the caller's to change
 (defun +zero+ () (vec3 0 0 0))
@@ -173,17 +192,21 @@
 (defun quat (&optional (x 0) (y 0) (z 0) (w 1)) (vec4 x y z w))
 (defun quat-identity () (quat 0 0 0 1))
 
+(defun %quat*2 (a b)
+  (declare (type vec a b))
+  (let ((ax (aref a 0)) (ay (aref a 1)) (az (aref a 2)) (aw (aref a 3))
+        (bx (aref b 0)) (by (aref b 1)) (bz (aref b 2)) (bw (aref b 3)))
+    (declare (type single-float ax ay az aw bx by bz bw))
+    (%vec (- (+ (* aw bx) (* ax bw) (* ay bz)) (* az by))
+          (- (+ (* aw by) (* ay bw) (* az bx)) (* ax bz))
+          (- (+ (* aw bz) (* ax by) (* az bw)) (* ay bx))
+          (- (* aw bw) (* ax bx) (* ay by) (* az bz)))))
+
 (defun quat* (a b &rest more)
   "A times B: B's rotation first, then A's."
-  (let* ((ax (aref a 0)) (ay (aref a 1)) (az (aref a 2)) (aw (aref a 3))
-         (bx (aref b 0)) (by (aref b 1)) (bz (aref b 2)) (bw (aref b 3))
-         (r (quat (+ (* aw bx) (* ax bw) (* ay bz) (- (* az by)))
-                  (+ (* aw by) (- (* ax bz)) (* ay bw) (* az bx))
-                  (+ (* aw bz) (* ax by) (- (* ay bx)) (* az bw))
-                  (- (* aw bw) (* ax bx) (* ay by) (* az bz)))))
-    (if more (apply #'quat* r more) r)))
+  (let ((r (%quat*2 a b))) (if more (apply #'quat* r more) r)))
 
-(defun quat-conjugate (q) (quat (- (aref q 0)) (- (aref q 1)) (- (aref q 2)) (aref q 3)))
+(defun quat-conjugate (q) (declare (type vec q)) (%vec (- (aref q 0)) (- (aref q 1)) (- (aref q 2)) (aref q 3)))
 (defun quat-dot (a b) (vdot a b))
 
 (defun quat-inverse (q)
@@ -193,11 +216,13 @@
 
 (defun quat-rotate (q v)
   "V turned by the unit quaternion Q."
+  (declare (type vec q v))
   (let* ((qx (aref q 0)) (qy (aref q 1)) (qz (aref q 2)) (qw (aref q 3))
          (vx (aref v 0)) (vy (aref v 1)) (vz (aref v 2))
          ;; t = 2 q.xyz x v ; v' = v + w t + q.xyz x t
-         (tx (* 2 (- (* qy vz) (* qz vy)))) (ty (* 2 (- (* qz vx) (* qx vz)))) (tz (* 2 (- (* qx vy) (* qy vx)))))
-    (vec3 (+ vx (* qw tx) (- (* qy tz) (* qz ty)))
+         (tx (* 2.0 (- (* qy vz) (* qz vy)))) (ty (* 2.0 (- (* qz vx) (* qx vz)))) (tz (* 2.0 (- (* qx vy) (* qy vx)))))
+    (declare (type single-float qx qy qz qw vx vy vz tx ty tz))
+    (%vec (+ vx (* qw tx) (- (* qy tz) (* qz ty)))
           (+ vy (* qw ty) (- (* qz tx) (* qx tz)))
           (+ vz (* qw tz) (- (* qx ty) (* qy tx))))))
 
@@ -290,7 +315,7 @@
 ;;; ---- 4x4 matrices, column-major ----------------------------------------------------------------------------------
 
 (defun mat4 () (make-array 16 :element-type 'single-float :initial-element 0.0))
-(defun mat4-ref (m row col) (aref m (+ (* col 4) row)))
+(defun mat4-ref (m row col) (declare (type vec m)) (aref m (+ (* col 4) row)))
 (defun (setf mat4-ref) (x m row col) (setf (aref m (+ (* col 4) row)) (f x)))
 
 (defun mat4-identity ()
@@ -304,12 +329,16 @@
 
 (defun mat4* (a b &rest more)
   "A times B: B applies first."
+  (declare (type vec a b))
   (let ((c (mat4)))
+    (declare (type vec c))
     (dotimes (col 4)
       (dotimes (row 4)
-        (let ((s 0.0))
-          (dotimes (k 4) (incf s (* (aref a (+ (* k 4) row)) (aref b (+ (* col 4) k)))))
-          (setf (aref c (+ (* col 4) row)) s))))
+        (setf (aref c (+ (* col 4) row))
+              (+ (* (aref a row) (aref b (* col 4)))
+                 (* (aref a (+ 4 row)) (aref b (+ (* col 4) 1)))
+                 (* (aref a (+ 8 row)) (aref b (+ (* col 4) 2)))
+                 (* (aref a (+ 12 row)) (aref b (+ (* col 4) 3)))))))
     (if more (apply #'mat4* c more) c)))
 
 (defun mat4-translation (x &optional y z)
@@ -327,28 +356,35 @@
 
 (defun mat4-trs (position rotation scale)
   "Translate by POSITION, rotate by the unit quaternion ROTATION, scale by SCALE (a vec3) -- scale first."
+  (declare (type vec position rotation scale))
   (let* ((x (aref rotation 0)) (y (aref rotation 1)) (z (aref rotation 2)) (w (aref rotation 3))
          (sx (aref scale 0)) (sy (aref scale 1)) (sz (aref scale 2))
          (m (mat4)))
-    (setf (aref m 0) (* sx (- 1 (* 2 (+ (* y y) (* z z)))))
-          (aref m 1) (* sx 2 (+ (* x y) (* z w)))
-          (aref m 2) (* sx 2 (- (* x z) (* y w)))
-          (aref m 4) (* sy 2 (- (* x y) (* z w)))
-          (aref m 5) (* sy (- 1 (* 2 (+ (* x x) (* z z)))))
-          (aref m 6) (* sy 2 (+ (* y z) (* x w)))
-          (aref m 8) (* sz 2 (+ (* x z) (* y w)))
-          (aref m 9) (* sz 2 (- (* y z) (* x w)))
-          (aref m 10) (* sz (- 1 (* 2 (+ (* x x) (* y y)))))
+    (declare (type vec m))
+    (declare (type single-float x y z w sx sy sz))
+    (setf (aref m 0) (* sx (- 1.0 (* 2.0 (+ (* y y) (* z z)))))
+          (aref m 1) (* sx 2.0 (+ (* x y) (* z w)))
+          (aref m 2) (* sx 2.0 (- (* x z) (* y w)))
+          (aref m 4) (* sy 2.0 (- (* x y) (* z w)))
+          (aref m 5) (* sy (- 1.0 (* 2.0 (+ (* x x) (* z z)))))
+          (aref m 6) (* sy 2.0 (+ (* y z) (* x w)))
+          (aref m 8) (* sz 2.0 (+ (* x z) (* y w)))
+          (aref m 9) (* sz 2.0 (- (* y z) (* x w)))
+          (aref m 10) (* sz (- 1.0 (* 2.0 (+ (* x x) (* y y)))))
           (aref m 12) (aref position 0) (aref m 13) (aref position 1) (aref m 14) (aref position 2)
           (aref m 15) 1.0)
     m))
 
 (defun mat4-transpose (m)
-  (let ((r (mat4))) (dotimes (c 4 r) (dotimes (rw 4) (setf (aref r (+ (* rw 4) c)) (aref m (+ (* c 4) rw)))))))
+  (declare (type vec m))
+  (let ((r (mat4)))
+    (declare (type vec r)) (dotimes (c 4 r) (dotimes (rw 4) (setf (aref r (+ (* rw 4) c)) (aref m (+ (* c 4) rw)))))))
 
 (defun mat4-inverse (m)
   "M's inverse (cofactors); the identity if M is singular."
+  (declare (type vec m))
   (let ((inv (mat4)))
+    (declare (type vec inv))
     (macrolet ((m (i) `(aref m ,i)) (o (i) `(aref inv ,i)))
       (setf (o 0) (+ (* (m 5) (m 10) (m 15)) (- (* (m 5) (m 11) (m 14))) (- (* (m 9) (m 6) (m 15)))
                      (* (m 9) (m 7) (m 14)) (* (m 13) (m 6) (m 11)) (- (* (m 13) (m 7) (m 10))))
@@ -389,17 +425,21 @@
 
 (defun mat4-point (m p)
   "The point P (a vec3) moved by M, divided through by w."
-  (let* ((x (vx p)) (y (vy p)) (z (vz p))
-         (w (+ (* (aref m 3) x) (* (aref m 7) y) (* (aref m 11) z) (aref m 15)))
-         (w (if (zerop w) 1.0 w)))
-    (vec3 (/ (+ (* (aref m 0) x) (* (aref m 4) y) (* (aref m 8) z) (aref m 12)) w)
+  (declare (type vec m p))
+  (let* ((x (aref p 0)) (y (aref p 1)) (z (aref p 2))
+         (w0 (+ (* (aref m 3) x) (* (aref m 7) y) (* (aref m 11) z) (aref m 15)))
+         (w (if (= w0 0.0) 1.0 w0)))
+    (declare (type single-float x y z w0 w))
+    (%vec (/ (+ (* (aref m 0) x) (* (aref m 4) y) (* (aref m 8) z) (aref m 12)) w)
           (/ (+ (* (aref m 1) x) (* (aref m 5) y) (* (aref m 9) z) (aref m 13)) w)
           (/ (+ (* (aref m 2) x) (* (aref m 6) y) (* (aref m 10) z) (aref m 14)) w))))
 
 (defun mat4-direction (m d)
   "The direction D turned and scaled by M, not moved."
-  (let ((x (vx d)) (y (vy d)) (z (vz d)))
-    (vec3 (+ (* (aref m 0) x) (* (aref m 4) y) (* (aref m 8) z))
+  (declare (type vec m d))
+  (let ((x (aref d 0)) (y (aref d 1)) (z (aref d 2)))
+    (declare (type single-float x y z))
+    (%vec (+ (* (aref m 0) x) (* (aref m 4) y) (* (aref m 8) z))
           (+ (* (aref m 1) x) (* (aref m 5) y) (* (aref m 9) z))
           (+ (* (aref m 2) x) (* (aref m 6) y) (* (aref m 10) z)))))
 
@@ -493,11 +533,14 @@
 
 (defun aabb-transform (b m)
   "The world-aligned box around B moved by the matrix M (Arvo's method)."
-  (let ((lo (vec3 (aref m 12) (aref m 13) (aref m 14))) (hi (vec3 (aref m 12) (aref m 13) (aref m 14))))
+  (declare (type vec m))
+  (let ((lo (vec3 (aref m 12) (aref m 13) (aref m 14))) (hi (vec3 (aref m 12) (aref m 13) (aref m 14)))
+        (bmin (aabb-min b)) (bmax (aabb-max b)))
+    (declare (type vec lo hi bmin bmax))
     (dotimes (i 3)
       (dotimes (j 3)
-        (let ((a (* (aref m (+ (* j 4) i)) (aref (aabb-min b) j)))
-              (c (* (aref m (+ (* j 4) i)) (aref (aabb-max b) j))))
+        (let ((a (* (aref m (+ (* j 4) i)) (aref bmin j)))
+              (c (* (aref m (+ (* j 4) i)) (aref bmax j))))
           (incf (aref lo i) (min a c))
           (incf (aref hi i) (max a c)))))
     (%make-aabb lo hi)))
@@ -534,13 +577,18 @@
 
 (defun frustum-aabb-p (planes box)
   "Whether BOX may be seen: NIL only when it is wholly outside one plane."
-  (dolist (p planes t)
-    (let* ((n (plane-normal p))
-           ;; the box's corner farthest along the normal
-           (px (if (>= (vx n) 0) (vx (aabb-max box)) (vx (aabb-min box))))
-           (py (if (>= (vy n) 0) (vy (aabb-max box)) (vy (aabb-min box))))
-           (pz (if (>= (vz n) 0) (vz (aabb-max box)) (vz (aabb-min box)))))
-      (when (< (+ (* (vx n) px) (* (vy n) py) (* (vz n) pz) (plane-d p)) 0) (return nil)))))
+  (let ((hi (aabb-max box)) (lo (aabb-min box)))
+    (declare (type vec hi lo))
+    (dolist (p planes t)
+      (let ((n (plane-normal p)))
+        (declare (type vec n))
+        ;; the box's corner farthest along the normal
+        (when (< (+ (* (aref n 0) (if (>= (aref n 0) 0) (aref hi 0) (aref lo 0)))
+                    (* (aref n 1) (if (>= (aref n 1) 0) (aref hi 1) (aref lo 1)))
+                    (* (aref n 2) (if (>= (aref n 2) 0) (aref hi 2) (aref lo 2)))
+                    (plane-d p))
+                 0)
+          (return nil))))))
 
 (defun frustum-sphere-p (planes center radius)
   (dolist (p planes t) (when (< (plane-distance p center) (- radius)) (return nil))))

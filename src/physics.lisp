@@ -377,7 +377,18 @@
 
 ;;; ---- bodies as the solver sees them ------------------------------------------------------------------------------
 
-(defstruct (bs (:constructor %make-bs)) rb x q v w (invm 0.0) (inv-i (vec3 0 0 0)) kinematic)
+;; IW: the world-space inverse inertia this step, row-major 3 x 3 (INV-I turned by Q)
+(defstruct (bs (:constructor %make-bs)) rb x q v w (invm 0.0) (inv-i (vec3 0 0 0)) kinematic
+  (iw (make-array 9 :element-type 'single-float :initial-element 0.0)))
+
+(defun %world-inverse-inertia (q inv-i out)
+  "OUT (9 floats) := R diag(INV-I) R^T, R the rotation Q: the world inverse inertia, row-major."
+  (let ((cols (list (quat-rotate q (vec3 1 0 0)) (quat-rotate q (vec3 0 1 0)) (quat-rotate q (vec3 0 0 1)))))
+    (dotimes (i 3 out)
+      (dotimes (j 3)
+        (setf (aref out (+ (* 3 i) j))
+              (loop for col in cols for k from 0
+                    sum (* (aref col i) (aref inv-i k) (aref col j)) of-type single-float))))))
 
 (defun %iapply (q inv-i v)
   "The world-space inverse inertia (diagonal INV-I in the body's axes, turned by Q) times V."
@@ -438,24 +449,75 @@
           (%freeze v (rigidbody-freeze-position rb))
           (%freeze av (rigidbody-freeze-rotation rb))
           (setf (bs-invm bs) invm (bs-inv-i bs) inv-i (bs-v bs) v (bs-w bs) av
-                (%rb-force rb) (vec3) (%rb-torque rb) (vec3))))
+                (%rb-force rb) (vec3) (%rb-torque rb) (vec3))
+          (%world-inverse-inertia q inv-i (bs-iw bs))))
     bs))
 
-(defun %vel-at (bs r) (if bs (v+ (bs-v bs) (vcross (bs-w bs) r)) (vec3)))
+;; A contact's three rows -- its normal and two tangents -- each precomputed once, where it is made: the direction D,
+;; RA x D and RB x D, the inverse inertias times those (how the bodies turn for a unit impulse), so that each of the
+;; solver's iterations is a few products and sums, without a vector made.  ROW-J holds them, 15 floats a row:
+;; D (0), RA x D (3), RB x D (6), IA (RA x D) (9), IB (RB x D) (12).
+
+(defconstant +row+ 15)
+(defvar +zero3+ (make-array 3 :element-type 'single-float :initial-element 0.0))
+
+(defun %dynamic-p (bs) (and bs (not (bs-kinematic bs))))
+
+(defun %row (j o bs r d sign)
+  "Row O of J for the body BS (A when SIGN is 0, B when 1) at R from its centre, direction D: its terms, and its part
+   of the effective mass."
+  (let* ((rxd (vcross r d)) (ix (if (%dynamic-p bs) (%m3* (bs-iw bs) rxd) +zero3+)))
+    (dotimes (i 3)
+      (setf (aref j (+ o i)) (aref d i)
+            (aref j (+ o 3 (* 3 sign) i)) (aref rxd i)
+            (aref j (+ o 9 (* 3 sign) i)) (aref ix i)))
+    (if (%dynamic-p bs) (+ (bs-invm bs) (vdot rxd ix)) 0.0)))
+
+(defun %m3* (m v)
+  (declare (type vec m v))
+  (vec3 (+ (* (aref m 0) (aref v 0)) (* (aref m 1) (aref v 1)) (* (aref m 2) (aref v 2)))
+        (+ (* (aref m 3) (aref v 0)) (* (aref m 4) (aref v 1)) (* (aref m 5) (aref v 2)))
+        (+ (* (aref m 6) (aref v 0)) (* (aref m 7) (aref v 1)) (* (aref m 8) (aref v 2)))))
+
+(defmacro %dot3 (a ao b bo)
+  `(+ (* (aref ,a ,ao) (aref ,b ,bo)) (* (aref ,a (+ ,ao 1)) (aref ,b (+ ,bo 1))) (* (aref ,a (+ ,ao 2)) (aref ,b (+ ,bo 2)))))
+
+(defmacro %row-dv (j o va wa vb wb)
+  "The relative velocity of B and A along row O of J: (vB + wB x rB - vA - wA x rA) . D."
+  `(- (+ (%dot3 ,vb 0 ,j ,o) (%dot3 ,wb 0 ,j (+ ,o 6)))
+      (+ (%dot3 ,va 0 ,j ,o) (%dot3 ,wa 0 ,j (+ ,o 3)))))
+
+(defmacro %row-apply (j o va wa vb wb ima imb lam)
+  "An impulse LAM (a variable) along row O of J: +LAM to B, -LAM to A, IMA and IMB their inverse masses (0 for a
+   kinematic or static body, whose inertia terms in J are 0 too, so it takes none)."
+  `(progn
+     ,@(loop for i below 3
+             collect `(setf (aref ,va ,i) (- (aref ,va ,i) (* ,ima ,lam (aref ,j (+ ,o ,i))))
+                            (aref ,wa ,i) (- (aref ,wa ,i) (* ,lam (aref ,j (+ ,o 9 ,i))))
+                            (aref ,vb ,i) (+ (aref ,vb ,i) (* ,imb ,lam (aref ,j (+ ,o ,i))))
+                            (aref ,wb ,i) (+ (aref ,wb ,i) (* ,lam (aref ,j (+ ,o 12 ,i))))))
+     nil))
 
 (defun %apply-impulse (bs r p)
-  (when (and bs (not (bs-kinematic bs)))
+  "Impulse P at R from BS's centre (warm starts, joints): what the rows do, for any direction."
+  (when (%dynamic-p bs)
     (v+! (bs-v bs) (v* p (bs-invm bs)))
-    (v+! (bs-w bs) (%iapply (bs-q bs) (bs-inv-i bs) (vcross r p)))))
-
-(defun %eff-mass (bs r dir)
-  (if (and bs (not (bs-kinematic bs)))
-      (+ (bs-invm bs) (vdot dir (vcross (%iapply (bs-q bs) (bs-inv-i bs) (vcross r dir)) r)))
-      0.0))
+    (v+! (bs-w bs) (%m3* (bs-iw bs) (vcross r p)))))
 
 ;;; ---- the solver --------------------------------------------------------------------------------------------------
 
-(defstruct (ct (:constructor %make-ct)) a b ra rb n t1 t2 kn kt1 kt2 (bias 0.0) (jn 0.0) (jt1 0.0) (jt2 0.0) mu point)
+;; J: the rows (above) -- normal, t1, t2.  S: the contact's numbers, in one float vector so that the solver reads
+;; and writes them unboxed: KN KT1 KT2 (the rows' effective masses), BIAS, JN JT1 JT2 (the impulses so far), MU, and
+;; IMA IMB (the bodies' inverse masses, 0 unless dynamic).  VA WA VB WB: the bodies' velocity vectors -- a static
+;; side's are +STILL+'s, which every impulse leaves at zero.
+(defstruct (ct (:constructor %make-ct)) a b ra rb n t1 t2 point va wa vb wb
+  (j (make-array (* 3 +row+) :element-type 'single-float :initial-element 0.0))
+  (s (make-array 10 :element-type 'single-float :initial-element 0.0)))
+
+(defvar +still+ (make-array 3 :element-type 'single-float :initial-element 0.0))
+(defun ct-jn (c) (aref (ct-s c) 4))
+(defun ct-jt1 (c) (aref (ct-s c) 5))
+(defun ct-jt2 (c) (aref (ct-s c) 6))
 
 (defparameter *baumgarte* 0.2)
 (defparameter *slop* 0.01)
@@ -464,54 +526,69 @@
   (let ((t1 (vnormalize (if (> (abs (vx n)) 0.57) (vec3 (vy n) (- (vx n)) 0) (vec3 0 (vz n) (- (vy n)))))))
     (values t1 (vcross n t1))))
 
+(defun %inverse-or-0 (k) (if (> k 1e-12) (/ 1.0 k) 0.0))
+
 (defun %make-constraint (sa sb point n depth dt cache)
   (let* ((a (shape-body sa)) (b (shape-body sb))
          (ra (if a (v- point (bs-x a)) (vec3))) (rb (if b (v- point (bs-x b)) (vec3))))
     (multiple-value-bind (t1 t2) (%tangents n)
-      (let* ((kn (+ (%eff-mass a ra n) (%eff-mass b rb n)))
-             (vn (vdot (v- (%vel-at b rb) (%vel-at a ra)) n))
-             (e (max (shape-bounce sa) (shape-bounce sb)))
-             (rest (if (< vn -0.5) (* e (- vn)) 0.0))
-             (c (%make-ct :a a :b b :ra ra :rb rb :n n :t1 t1 :t2 t2 :point point
-                          :kn (if (> kn 1e-12) (/ 1 kn) 0.0)
-                          :kt1 (let ((k (+ (%eff-mass a ra t1) (%eff-mass b rb t1)))) (if (> k 1e-12) (/ 1 k) 0.0))
-                          :kt2 (let ((k (+ (%eff-mass a ra t2) (%eff-mass b rb t2)))) (if (> k 1e-12) (/ 1 k) 0.0))
-                          :mu (sqrt (* (max 0.0 (shape-friction sa)) (max 0.0 (shape-friction sb))))
-                          :bias (max rest (* (/ *baumgarte* dt) (max 0.0 (- depth *slop*)))))))
+      (let* ((c (%make-ct :a a :b b :ra ra :rb rb :n n :t1 t1 :t2 t2 :point point
+                          :va (if a (bs-v a) +still+) :wa (if a (bs-w a) +still+)
+                          :vb (if b (bs-v b) +still+) :wb (if b (bs-w b) +still+)))
+             (j (ct-j c)) (s (ct-s c)))
+        (loop for d in (list n t1 t2) for o from 0 by +row+ for i from 0
+              do (setf (aref s i) (f (%inverse-or-0 (+ (%row j o a ra d 0) (%row j o b rb d 1))))))
+        (setf (aref s 7) (f (sqrt (* (max 0.0 (shape-friction sa)) (max 0.0 (shape-friction sb)))))
+              (aref s 8) (if (%dynamic-p a) (f (bs-invm a)) 0.0)
+              (aref s 9) (if (%dynamic-p b) (f (bs-invm b)) 0.0))
+        (let* ((vn (%row-dv j 0 (ct-va c) (ct-wa c) (ct-vb c) (ct-wb c)))
+               (e (max (shape-bounce sa) (shape-bounce sb)))
+               (rest (if (< vn -0.5) (* e (- vn)) 0.0)))
+          (setf (aref s 3) (f (max rest (* (/ *baumgarte* dt) (max 0.0 (- depth *slop*)))))))
         ;; warm start from last step's impulse at (nearly) the same place
         (let ((old (find-if (lambda (o) (< (vdistance-sq (first o) point) 0.0025)) cache)))
           (when old
-            (setf (ct-jn c) (second old) (ct-jt1 c) (third old) (ct-jt2 c) (fourth old))
-            (let ((p (v+ (v* n (ct-jn c)) (v* t1 (ct-jt1 c)) (v* t2 (ct-jt2 c)))))
-              (%apply-impulse a ra (vneg p))
-              (%apply-impulse b rb p))))
+            (setf (aref s 4) (f (second old)) (aref s 5) (f (third old)) (aref s 6) (f (fourth old)))
+            (%warm-start c)))
         c))))
 
+(defun %warm-start (c)
+  (declare (type ct c))
+  (let ((j (ct-j c)) (s (ct-s c)) (va (ct-va c)) (wa (ct-wa c)) (vb (ct-vb c)) (wb (ct-wb c)))
+    (declare (type vec j s va wa vb wb))
+    (let ((ima (aref s 8)) (imb (aref s 9)) (jn (aref s 4)) (jt1 (aref s 5)) (jt2 (aref s 6)))
+      (declare (type single-float ima imb jn jt1 jt2))
+      (%row-apply j 0 va wa vb wb ima imb jn)
+      (%row-apply j 15 va wa vb wb ima imb jt1)
+      (%row-apply j 30 va wa vb wb ima imb jt2))))
+
 (defun %solve (c)
-  (let* ((a (ct-a c)) (b (ct-b c)) (ra (ct-ra c)) (rb (ct-rb c)))
-    ;; friction, bounded by the normal impulse so far
-    (let ((lim (* (ct-mu c) (ct-jn c))))
-      (flet ((tangent (dir k acc)
-               (let* ((dv (v- (%vel-at b rb) (%vel-at a ra)))
-                      (dl (* (- (vdot dv dir)) k))
-                      (new (clampf (+ acc dl) (- lim) lim))
-                      (p (v* dir (- new acc))))
-                 (%apply-impulse a ra (vneg p)) (%apply-impulse b rb p)
-                 new)))
-        (setf (ct-jt1 c) (tangent (ct-t1 c) (ct-kt1 c) (ct-jt1 c))
-              (ct-jt2 c) (tangent (ct-t2 c) (ct-kt2 c) (ct-jt2 c)))))
-    (let* ((n (ct-n c)) (dv (v- (%vel-at b rb) (%vel-at a ra)))
-           (dl (* (- (ct-bias c) (vdot dv n)) (ct-kn c)))
-           (new (max 0.0 (+ (ct-jn c) dl)))
-           (p (v* n (- new (ct-jn c)))))
-      (setf (ct-jn c) new)
-      (%apply-impulse a ra (vneg p)) (%apply-impulse b rb p))))
+  "One pass of sequential impulses over the contact C: friction (bounded by the normal impulse so far), then the
+   normal (never pulling).  One call-free float scope, so Modus keeps every number in it unboxed."
+  (declare (type ct c))
+  (let ((j (ct-j c)) (s (ct-s c)) (va (ct-va c)) (wa (ct-wa c)) (vb (ct-vb c)) (wb (ct-wb c)))
+    (declare (type vec j s va wa vb wb))
+    (let ((lim (* (aref s 7) (aref s 4))) (ima (aref s 8)) (imb (aref s 9)))
+      (declare (type single-float lim ima imb))
+      (macrolet ((tangent (o k acc)
+                   `(let* ((old (aref s ,acc))
+                           (new (max (- lim) (min lim (- old (* (%row-dv j ,o va wa vb wb) (aref s ,k))))))
+                           (d (- new old)))
+                      (declare (type single-float old new d))
+                      (setf (aref s ,acc) new)
+                      (%row-apply j ,o va wa vb wb ima imb d))))
+        (tangent 15 1 5)
+        (tangent 30 2 6))
+      (let* ((old (aref s 4))
+             (new (max 0.0 (+ old (* (- (aref s 3) (%row-dv j 0 va wa vb wb)) (aref s 0)))))
+             (d (- new old)))
+        (declare (type single-float old new d))
+        (setf (aref s 4) new)
+        (%row-apply j 0 va wa vb wb ima imb d)))))
 
 ;;; ---- the step ----------------------------------------------------------------------------------------------------
 
 (defstruct (pair (:constructor %make-pair)) a b trigger contacts constraints relv)
-
-(defun %dynamic-p (bs) (and bs (not (bs-kinematic bs))))
 
 (defun %pair-wanted-p (w a b)
   (let ((ba (shape-body a)) (bb (shape-body b)))

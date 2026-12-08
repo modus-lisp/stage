@@ -233,7 +233,8 @@
   (incf (transform-version tr))
   (dolist (c (%children tr)) (%touch c)))
 
-(defun %tr (x) (if (typep x 'transform) x (transform x)))
+;; through TRANSFORM's dispatch, not TYPEP: on Modus a class TYPEP is a few hundred ns, a cached dispatch tens
+(defun %tr (x) (transform x))
 
 (defun (setf local-position) (v x)
   (let ((tr (%tr x))) (setf (slot-value tr 'local-position) (vcopy v) (%local-matrix tr) nil) (%touch tr) v))
@@ -266,7 +267,7 @@
 
 (defun world-position (x)
   "Where X (an object, a component, a transform) is in the world."
-  (let ((m (world-matrix x))) (vec3 (aref m 12) (aref m 13) (aref m 14))))
+  (let ((m (world-matrix x))) (declare (type vec m)) (%vec (aref m 12) (aref m 13) (aref m 14))))
 
 (defun (setf world-position) (p x)
   (let ((tr (%tr x)))
@@ -286,9 +287,9 @@
 (defun lossy-scale (x)
   "X's scale in the world, as near as a vector can say it (exact without rotated non-uniform parents)."
   (let ((m (world-matrix x)))
-    (vec3 (vlength (vec3 (aref m 0) (aref m 1) (aref m 2)))
-          (vlength (vec3 (aref m 4) (aref m 5) (aref m 6)))
-          (vlength (vec3 (aref m 8) (aref m 9) (aref m 10))))))
+    (declare (type vec m))
+    (flet ((len (i) (sqrt (+ (* (aref m i) (aref m i)) (* (aref m (+ i 1)) (aref m (+ i 1))) (* (aref m (+ i 2)) (aref m (+ i 2)))))))
+      (vec3 (len 0) (len 4) (len 8)))))
 
 (defun local-euler (x) (multiple-value-list (quat-to-euler (local-rotation x))))
 (defun (setf local-euler) (xyz x) (setf (local-rotation x) (apply #'quat-euler (coerce xyz 'list))) xyz)
