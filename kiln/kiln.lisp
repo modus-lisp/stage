@@ -290,6 +290,9 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
 // The vertices are floats, read as Metal's shader reads a device pointer (8 a vertex; a line's points 3 each);
 // matrices are column-major, as Metal's.  gl_VertexID counts from the draw's first vertex, as Metal's vertex_id.
 // One module for every program: vessel compiles it per stage, the function named the stage's main.
+// Depth: stage's projections put it 0 at the near plane to 1 at the far, as Metal's and Direct3D's clip space
+// has it; OpenGL's runs -1 to 1, so each vertex stage ends with TO_GL_CLIP, else GL clips at half the near distance
+// and keeps half the depth buffer.
 struct Light { vec4 position; vec4 color; vec4 direction; };
 layout(std430, binding = 0) readonly buffer Vertices { float v[]; };
 layout(std430, binding = 1) readonly buffer Frame { mat4 view_projection; vec4 eye; vec4 ambient; vec4 fog;
@@ -301,6 +304,7 @@ VARYING vec3 world_; VARYING vec3 normal_; VARYING vec2 uv_; VARYING vec4 color_
 vec3 at3(int i) { return vec3(v[i], v[i + 1], v[i + 2]); }
 
 #ifdef VERTEX
+#define TO_GL_CLIP gl_Position.z = 2.0 * gl_Position.z - gl_Position.w
 void surface_vertex() {
     int at = gl_VertexID * 8;
     vec4 world = model * vec4(at3(at), 1.0);
@@ -309,6 +313,7 @@ void surface_vertex() {
     normal_ = (normal_matrix * vec4(at3(at + 3), 0.0)).xyz;
     uv_ = vec2(v[at + 6], v[at + 7]) * tiling.xy + tiling.zw;
     color_ = vec4(1.0);
+    TO_GL_CLIP;
 }
 
 // a particle: its colour in the normal, its alpha in u (u + 2 * round(alpha * 255)), as particles.lisp packs them
@@ -322,6 +327,7 @@ void particle_vertex() {
     normal_ = vec3(0.0, 0.0, 1.0);
     uv_ = vec2(u - 2.0 * a, v[at + 7]);
     color_ = vec4(at3(at + 3), a / 255.0);
+    TO_GL_CLIP;
 }
 
 // lines, WIDTH pixels wide: each segment (a pair of points) a quad of six vertices, widened on the screen.
@@ -345,6 +351,7 @@ void line_vertex() {
     float side = (corner == 1 || corner == 2 || corner == 4) ? 1.0 : -1.0;
     vec4 q = at_b ? b : a;
     gl_Position = vec4(q.xy + normal * side / half_view * q.w, q.z, q.w);
+    TO_GL_CLIP;
 }
 #endif
 
