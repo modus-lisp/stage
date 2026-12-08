@@ -285,6 +285,8 @@
   (uiop:symbol-call (quote #:stage-kiln) (quote #:start-kiln))
   (if (and vr (funcall (find-symbol "START-KILN-XR" '#:stage-kiln) :name "stage playground"))
       (format t "~&stage-demo: in the headset -- left stick walks, right stick turns, A jumps, trigger throws~%")
-      (format t "~&stage-demo: click to hold the pointer, WASD to walk, Space to jump, click to throw~%"))
+      (format t (if touch
+                    "~&stage-demo: the left thumb walks, the right one looks; tap right to throw, left to jump~%"
+                    "~&stage-demo: click to hold the pointer, WASD to walk, Space to jump, click to throw~%")))
   (finish-output)
   (run-scene (if (eq scene :gpu-check) (gpu-check-scene) (make-playground :touch touch))))
