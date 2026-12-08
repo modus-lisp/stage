@@ -30,9 +30,13 @@
 
 (defcomponent player ()
   ((speed 5.0) (jump 5.5) (look-speed 0.0025) (pad-look 2.4)
-   (touch nil :documentation "Steered by thumbs on the glass (a phone).") (yaw 0.0 :transient t) (pitch 0.0 :transient t) (fall 0.0 :transient t) (ball nil)))
+   (touch nil :documentation "Steered by thumbs on the glass (a phone).")
+   (snap-turn (rad 30) :documentation "In a headset: the right stick turns by this much a flick (smooth turning sickens).")
+   (snapped nil :transient t) (yaw 0.0 :transient t) (pitch 0.0 :transient t) (fall 0.0 :transient t) (ball nil)))
 
-(defun player-camera (p) (find-child p "Eye"))
+(defun player-camera (p)
+  "What the player sees with: the headset's head, while one is on; else the eye."
+  (or (and (xr-active-p) (xr-head)) (find-child p "Eye")))
 
 (defun touch-controls ()
   "(values walk look throw jump) from the fingers on the glass: WALK a vec2 stick (-1..1, +y forward) from the left
@@ -52,6 +56,32 @@
   (setf (player-yaw p) (nth-value 1 (quat-to-euler (world-rotation p)))))
 
 (defmethod update ((p player))
+  (if (xr-active-p) (update-in-headset p) (update-flat p)))
+
+(defun update-in-headset (p)
+  "In a headset: the head looks (no pitch to steer); the left stick walks where the head faces, the right flicks a turn,
+   A jumps, the right trigger throws from the right hand."
+  (let ((dt (delta-time)) (cc (get-component p 'character-controller)) (turn (vx (xr-stick :right))))
+    (cond ((< (abs turn) 0.3) (setf (player-snapped p) nil))
+          ((and (> (abs turn) 0.7) (not (player-snapped p)))
+           (setf (player-snapped p) t)
+           (decf (player-yaw p) (* (signum turn) (player-snap-turn p)))))
+    (setf (local-rotation p) (quat-axis-angle (vec3 0 1 0) (player-yaw p)))
+    (let* ((look (forward (xr-head))) (ahead (vnormalize (vec3 (vx look) 0 (vz look))))
+           (side (vcross ahead (vec3 0 1 0)))
+           (stick (vclamp-length (vec2 (axis :horizontal) (axis :vertical)) 1.0))
+           (move (v* (v+ (v* side (vx stick)) (v* ahead (vy stick))) (player-speed p))))
+      (if (is-grounded cc)
+          (setf (player-fall p) (if (button-down :jump) (player-jump p) -1.0))
+          (decf (player-fall p) (* 9.81 dt)))
+      (setf (vy move) (player-fall p))
+      (move cc (v* move dt)))
+    (when (xr-button-down :right :trigger)
+      (let ((ray (xr-aim-ray :right)))
+        (throw-ball p :from (v+ (ray-origin ray) (v* (ray-direction ray) 0.25)) :toward (ray-direction ray))
+        (xr-haptic :right 0.5 0.06)))))
+
+(defun update-flat (p)
   (multiple-value-bind (walk look throw jump) (if (player-touch p) (touch-controls) (values (vec2 0 0) (vec2 0 0)))
   (let ((dt (delta-time)) (cc (get-component p 'character-controller)))
     ;; LOOK: the mouse while the pointer is held, the right stick and the right thumb always
@@ -81,11 +111,14 @@
           ((or throw (and (mouse-button-down :left) (cursor-locked)) (gamepad-button-down :right-shoulder))
            (throw-ball p))))))
 
-(defun throw-ball (p)
+(defun throw-ball (p &key from toward)
+  "A ball from FROM along TOWARD (a direction): the eye's, a metre ahead, unless given."
   (let* ((eye (player-camera p))
-         (ball (instantiate (player-ball p) :position (v+ (world-position eye) (forward eye)))))
-    (add-force (get-component ball 'rigidbody) (v* (forward eye) 14.0) :velocity-change)
-    (play-clip-at-point *throw* (world-position eye) :volume 0.4)))
+         (toward (or toward (forward eye)))
+         (from (or from (v+ (world-position eye) toward)))
+         (ball (instantiate (player-ball p) :position from)))
+    (add-force (get-component ball 'rigidbody) (v* toward 14.0) :velocity-change)
+    (play-clip-at-point *throw* from :volume 0.4)))
 
 ;;; ---- a ball: sparks and a knock when it hits something hard enough ------------------------------------------------
 
@@ -138,8 +171,8 @@
     (when mass (add-component go 'rigidbody :mass mass))
     go))
 
-(defun make-playground (&key (minimap t) touch)
-  "The playground scene, made current."
+(defun make-playground (&key (minimap t) touch (vr t))
+  "The playground scene, made current.  VR: a headset rig on the player (used only while a headset is on)."
   (setf *score* 0)
   (sounds)
   (let ((scene (make-scene "Playground" :ambient (vec3 0.22 0.24 0.3) :clear-color (vec3 0.36 0.5 0.66))))
@@ -216,7 +249,11 @@
       (add-component player 'player :ball ball :touch touch)
       (let ((eye (make-game-object "Eye" :parent player :position (vec3 0 0.7 0) :tag "MainCamera")))
         (add-component eye 'camera :fov (rad 70) :far 200)
-        (add-component eye 'audio-listener)))
+        (add-component eye 'audio-listener))
+      ;; ITS HEADSET RIG: the play area's floor at the player's feet; the window's eye stays the main camera
+      (when vr
+        (let ((rig (make-game-object "XR Rig" :parent player :position (vec3 0 -0.9 0))))
+          (add-component rig 'xr-rig :flat-camera nil))))
     ;; THE MAP: looking straight down, top right
     (when minimap
       (let ((map (make-game-object "Map camera" :position (vec3 0 40 0))))
@@ -242,9 +279,12 @@
 
 ;;; ---- on kiln -----------------------------------------------------------------------------------------------------
 
-(defun main (&key touch (scene :playground))
+(defun main (&key touch (scene :playground) vr)
   "The playground in kiln's window (stage/kiln loaded): until the window closes.  TOUCH: thumbs on the glass.
-   SCENE :GPU-CHECK draws demo/gpu-check.lisp's scene instead."
+   SCENE :GPU-CHECK draws demo/gpu-check.lisp's scene instead.  VR: in a headset, when there is one (kiln-xr)."
   (uiop:symbol-call (quote #:stage-kiln) (quote #:start-kiln))
-  (format t "~&stage-demo: click to hold the pointer, WASD to walk, Space to jump, click to throw~%") (finish-output)
+  (if (and vr (uiop:symbol-call (quote #:stage-kiln) (quote #:start-kiln-xr) :name "stage playground"))
+      (format t "~&stage-demo: in the headset -- left stick walks, right stick turns, A jumps, trigger throws~%")
+      (format t "~&stage-demo: click to hold the pointer, WASD to walk, Space to jump, click to throw~%"))
+  (finish-output)
   (run-scene (if (eq scene :gpu-check) (gpu-check-scene) (make-playground :touch touch))))

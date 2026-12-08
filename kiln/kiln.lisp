@@ -21,10 +21,14 @@
 ;;;; into it); its clear colour, for a later camera, is a quad over that rectangle.  The last pass shows the frame.
 ;;;; Blending per material (:ALPHA, :ADDITIVE; an opaque material replaces), a texture's FILTER and WRAP as its
 ;;;; sampler, and 32-bit indices past 65535 vertices: kiln-gpu's (vessel's gpu.lisp, from 2026-12-08).
+;;;;
+;;;; A HEADSET: (start-kiln-xr) after START-KILN, with vessel's xr.lisp loaded (kiln-xr: OpenXR -- SteamVR, Meta's
+;;;; runtime, Virtual Desktop, a Quest's own).  The same backend draws each eye, its view switched to the eye's for
+;;;; the frame; stage's xr.lisp does the rest.
 
 (defpackage #:stage-kiln
   (:use #:cl #:stage)
-  (:export #:start-kiln #:kiln-backend #:kiln-platform #:kiln-audio #:*shader-msl* #:*shader-hlsl* #:decode-event
+  (:export #:start-kiln #:start-kiln-xr #:kiln-xr-device #:kiln-backend #:kiln-platform #:kiln-audio #:*shader-msl* #:*shader-hlsl* #:decode-event
            #:make-kiln-backend))
 
 (in-package #:stage-kiln)
@@ -284,7 +288,7 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
 (defstruct (gpu-mesh (:conc-name gm-)) vertices indices count indexed version)
 
 (defclass kiln-backend (backend)
-  ((view :initarg :view :reader %view)
+  ((view :initarg :view :accessor %view)
    (pipelines :initform (make-hash-table :test 'equal) :reader %pipelines :documentation "(program . blend) to it.")
    (meshes :initform (make-hash-table :test 'eq) :reader %meshes)
    (textures :initform (make-hash-table :test 'eq) :reader %textures)
@@ -588,3 +592,40 @@ float4 line_fragment(LineOut i) : SV_Target { return color; }
     (when (find-package '#:kiln-mac)
       (setf *cursor-lock-hook* (lambda (on) (ignore-errors (uiop:symbol-call '#:kiln-mac '#:window-pointer-lock on)))))
     (setf *platform* p)))
+
+;;; ---- a headset: kiln-xr ------------------------------------------------------------------------------------------
+
+(defmacro %xr (name &rest args) `(uiop:symbol-call '#:kiln-xr ',name ,@args))
+
+(defclass kiln-xr-device (xr-device)
+  ((backend :initarg :backend :reader %xr-backend)
+   (window-view :initarg :window-view :reader %xr-window-view)))
+
+(defmethod xr-device-frame ((d kiln-xr-device)) (%xr #:xr-frame))
+(defmethod xr-device-eye-count ((d kiln-xr-device)) (%xr #:xr-eye-count))
+(defmethod xr-device-eye ((d kiln-xr-device) i into) (%xr #:xr-eye i into))
+(defmethod xr-device-hand ((d kiln-xr-device) i into) (%xr #:xr-hand i into))
+(defmethod xr-device-eye-backend ((d kiln-xr-device) i)
+  (let ((v (%xr #:xr-eye-view i)) (b (%xr-backend d)))
+    (when v (setf (%view b) v) b)))
+(defmethod xr-device-frame-end ((d kiln-xr-device))
+  (setf (%view (%xr-backend d)) (%xr-window-view d))
+  (%xr #:xr-frame-end))
+(defmethod xr-device-haptic ((d kiln-xr-device) i amplitude seconds) (%xr #:xr-haptic i amplitude seconds))
+(defmethod xr-device-stop ((d kiln-xr-device))
+  (setf (%view (%xr-backend d)) (%xr-window-view d))
+  (%xr #:xr-stop))
+(defmethod xr-device-name ((d kiln-xr-device)) (or (%xr #:xr-runtime) "OpenXR"))
+
+(defun start-kiln-xr (&key (name "stage") (space :stage) (platform *platform*))
+  "A headset, when there is one (an OpenXR runtime with a headset on it, vessel's xr.lisp loaded): it becomes *XR*,
+   drawn by PLATFORM's backend (START-KILN's), and RUN-SCENE draws for it.  The device, or NIL: no headset, and the
+   window goes on as it was."
+  (unless (and platform (typep (platform-backend platform) 'kiln-backend))
+    (error "stage-kiln: START-KILN first"))
+  (when (and (find-package '#:kiln-xr) (%xr #:xr-start :name name :space space))
+    (let ((b (platform-backend platform)))
+      (setf *xr* (make-instance 'kiln-xr-device :backend b :window-view (%view b)))
+      (format t "~&stage: headset on ~A, ~(~A~) space~%" (xr-device-name *xr*) (%xr #:xr-space))
+      (finish-output)
+      *xr*)))

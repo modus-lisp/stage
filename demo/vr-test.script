@@ -1,0 +1,13 @@
+0 /user/head 0 1.6 0 0
+0 /user/hand/left -0.25 1.3 -0.35 0 -20
+0 /user/hand/right 0.25 1.3 -0.35 0 10
+40 /user/hand/right/input/trigger/value 1
+44 /user/hand/right/input/trigger/value 0
+70 /user/hand/left/input/thumbstick 0 1
+160 /user/hand/left/input/thumbstick 0 0
+170 /user/head 0 1.6 0 -40 -10
+210 /user/hand/right/input/thumbstick 0.9 0
+214 /user/hand/right/input/thumbstick 0 0
+230 /user/hand/right/input/a/click 1
+234 /user/hand/right/input/a/click 0
+300 exit

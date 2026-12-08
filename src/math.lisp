@@ -18,7 +18,7 @@
   quat-normalize quat-dot quat-slerp quat-nlerp quat-look-rotation quat-from-to quat-angle quat-rotate-towards
   quat-to-axis-angle
   mat4 mat4-identity mat4* mat4-trs mat4-translation mat4-scaling mat4-rotation mat4-inverse mat4-transpose
-  mat4-point mat4-direction mat4-perspective mat4-orthographic mat4-look-at mat4-decompose mat4-from-list
+  mat4-point mat4-direction mat4-perspective mat4-fov mat4-frustum mat4-orthographic mat4-look-at mat4-decompose mat4-from-list
   mat4-column mat4-ref
   clampf lerpf inverse-lerp smoothstep move-towards smooth-damp repeatf ping-pong delta-angle approx= deg rad
   +pi+ +2pi+
@@ -412,6 +412,23 @@
           (aref m 11) -1.0
           (aref m 14) (f (/ (* near far) (- near far))))
     m))
+
+(defun mat4-frustum (left right bottom top near far)
+  "A perspective from the near plane's edges (an off-centre frustum), looking down -Z; depth 0 at NEAR to 1 at FAR."
+  (let ((m (mat4)))
+    (setf (aref m 0) (f (/ (* 2 near) (- right left)))
+          (aref m 5) (f (/ (* 2 near) (- top bottom)))
+          (aref m 8) (f (/ (+ right left) (- right left)))
+          (aref m 9) (f (/ (+ top bottom) (- top bottom)))
+          (aref m 10) (f (/ far (- near far)))
+          (aref m 11) -1.0
+          (aref m 14) (f (/ (* near far) (- near far))))
+    m))
+
+(defun mat4-fov (left right up down near far)
+  "A headset eye's perspective: LEFT RIGHT UP DOWN the angles (radians) of its field's edges from the view
+   direction, left and down negative."
+  (mat4-frustum (* near (tan left)) (* near (tan right)) (* near (tan down)) (* near (tan up)) near far))
 
 (defun mat4-orthographic (left right bottom top near far)
   "A box seen straight on, looking down -Z; depth 0 at NEAR to 1 at FAR."

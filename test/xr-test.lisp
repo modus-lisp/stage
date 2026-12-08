@@ -1,0 +1,136 @@
+;;;; xr-test.lisp -- a headset with no hardware (SIMULATED-XR-DEVICE): the eyes drawn from the rig, stereo, the rig
+;;;; moved and turned, the controllers as hands and as gamepad 0, haptics, a headset taken off and let go.
+
+(in-package #:stage-test)
+
+(defun unlit (r g b) (make-material :shader :unlit :color (list r g b)))
+(defun bluish (c) (and (> (third c) 100) (< (first c) 60) (< (second c) 60)))
+
+(defun columns-where (b pred)
+  "The mean column of the pixels on B's middle row that PRED likes, or NIL."
+  (let ((y (floor (raster-height b) 2)) (sum 0) (n 0))
+    (dotimes (x (raster-width b)) (when (funcall pred (rgb-at b x y)) (incf sum x) (incf n)))
+    (and (plusp n) (/ sum n))))
+
+(defun xr-scene ()
+  "Black all round; red ahead (-Z), green to the left (-X), blue behind (+Z), each 4 m off at eye height."
+  (let ((*scene* (make-scene "xr")))
+    (setf (scene-clear-color *scene*) (vec3 0 0 0))
+    (create-primitive :cube :position (vec3 0 1.6 -4) :scale 2.5 :material (unlit 1 0 0))
+    (create-primitive :cube :position (vec3 -4 1.6 0) :scale 2.5 :material (unlit 0 1 0))
+    (create-primitive :cube :position (vec3 0 1.6 4) :scale 2.5 :material (unlit 0 0 1))
+    *scene*))
+
+(defun run-xr (scene device frames &key on-frame)
+  (let ((*xr* device))
+    (run-scene scene :platform (make-headless-platform :frames frames) :on-frame on-frame)))
+
+(deftest xr-projection
+  ;; symmetric angles: the same as a perspective of that field, square
+  (let ((a (atan 1.0)))
+    (check-near (mat4-fov (- a) a a (- a) 0.1 100) (mat4-perspective (* 2 a) 1.0 0.1 100) 1e-5))
+  ;; off-centre: a point on the left edge's direction lands on clip x -1, on the top edge's y +1
+  (let* ((m (mat4-fov -0.9 0.7 0.8 -0.85 0.1 100)) (z -3.0))
+    (check-near (vx (mat4-point m (vec3 (* (- z) (tan -0.9)) 0 z))) -1.0 1e-4)
+    (check-near (vy (mat4-point m (vec3 0 (* (- z) (tan 0.8)) z))) 1.0 1e-4)
+    (check-near (vz (mat4-point m (vec3 0 0 -0.1))) 0.0 1e-4)))
+
+(deftest xr-eyes
+  (let* ((scene (xr-scene)) (dev (make-simulated-xr-device :width 64 :height 64))
+         (*scene* scene) (rig (make-game-object "Rig")))
+    (add-component rig 'xr-rig)
+    (run-xr scene dev 3)
+    (let ((l (sim-xr-backend dev 0)) (r (sim-xr-backend dev 1)))
+      (check (reddish (rgb-at l 32 32)) "the left eye sees red ahead")
+      (check (reddish (rgb-at r 32 32)) "the right eye sees red ahead")
+      ;; stereo: the left eye, further left, sees the cube further right in its picture; and its field is wider
+      ;; outward (left), so the middle of its picture is right of the view direction
+      (let ((cl (columns-where l #'reddish)) (cr (columns-where r #'reddish)))
+        (check (and cl cr (> cl cr)) "the eyes see it from 6.4 cm apart")))
+    (check-near (world-position (xr-head)) (vec3 0 1.6 0) 1e-4)
+    (check (eq (xr-status) :idle) "let go at the end")
+    ;; the head turned left a quarter: green ahead
+    (setf dev (make-simulated-xr-device :width 64 :height 64 :head-rotation (quat-axis-angle (vec3 0 1 0) (/ pi 2))))
+    (run-xr scene dev 2)
+    (check (greenish (rgb-at (sim-xr-backend dev 0) 32 32)) "a head turned left sees green")
+    ;; the rig turned about (its object a vehicle, say) and the head straight: blue
+    (setf (local-rotation rig) (quat-axis-angle (vec3 0 1 0) pi))
+    (setf dev (make-simulated-xr-device :width 64 :height 64))
+    (run-xr scene dev 2)
+    (check (bluish (rgb-at (sim-xr-backend dev 0) 32 32)) "a rig turned round sees blue")
+    (check-near (forward (xr-head)) (vec3 0 0 1) 1e-3)
+    ;; and walked: the head goes with it, inside it as in the room
+    (setf (local-rotation rig) (quat-identity) (local-position rig) (vec3 0 0 3))
+    (setf dev (make-simulated-xr-device :width 64 :height 64 :head-position (vec3 0.5 1.7 0)))
+    (run-xr scene dev 2)
+    (check-near (world-position (xr-head)) (vec3 0.5 1.7 3) 1e-4)
+    (check (reddish (rgb-at (sim-xr-backend dev 0) 32 32)) "still red ahead")))
+
+(deftest xr-controllers
+  (let* ((scene (xr-scene)) (*scene* scene) (rig (make-game-object "Rig" :position (vec3 0 0 2)))
+         (dev (make-simulated-xr-device :width 16 :height 16)) (log '()))
+    (add-component rig 'xr-rig)
+    (setf (sim-xr-script dev)
+          (lambda (d frame)
+            (case frame
+              (1 (sim-xr-set-hand d :right :position (vec3 0.3 1.2 -0.4) :trigger 1.0 :buttons '(:primary)
+                                           :rotation (quat-axis-angle (vec3 0 1 0) (/ pi 2)))
+               (sim-xr-set-hand d :left :stick (vec2 0 1) :squeeze 0.9))
+              (3 (sim-xr-set-hand d :right :trigger 0.0) (sim-xr-set-hand d :left :tracked nil)))))
+    (run-xr scene dev 5
+            :on-frame (lambda (s)
+                        (declare (ignore s))
+                        (push (list :trigger (xr-trigger :right) :a-down (xr-button-down :right :primary)
+                                    :trigger-down (xr-button-down :right :trigger)
+                                    :trigger-up (xr-button-up :right :trigger)
+                                    :pad-a (gamepad-button-held :a) :pad-rt (gamepad-axis :right-trigger)
+                                    :pad-grip (gamepad-button-held :left-shoulder)
+                                    :vertical (axis :vertical) :left (xr-tracked-p :left)
+                                    :left-object (active-p (xr-hand-object :left))
+                                    :hand (world-position (xr-hand-object :right)) :ray (xr-aim-ray :right))
+                              log)
+                        (when (xr-button-down :right :trigger) (xr-haptic :right 0.7 0.1))))
+    (setf log (reverse log))
+    (let ((f1 (nth 1 log)) (f2 (nth 2 log)) (f3 (nth 3 log)))
+      (check (= (getf f1 :trigger) 1.0) "the right trigger read")
+      (check (getf f1 :a-down) "A pressed, the frame it went down")
+      (check (not (getf f2 :a-down)) "... and only that frame")
+      (check (getf f1 :trigger-down))
+      (check (getf f3 :trigger-up) "the trigger let go")
+      (check (getf f2 :pad-a) "A as gamepad 0's A")
+      (check-near (getf f2 :pad-rt) 1.0)
+      (check (getf f2 :pad-grip) "the left grip as the left shoulder")
+      (check (> (getf f2 :vertical) 0.9) "the left stick walks (the :VERTICAL axis)")
+      (check-near (getf f2 :hand) (vec3 0.3 1.2 1.6) 1e-4)
+      (check-near (ray-direction (getf f2 :ray)) (vec3 -1 0 0) 1e-4)
+      (check (getf f2 :left-object) "the left hand shown while tracked")
+      (check (and (not (getf f3 :left)) (not (getf f3 :left-object))) "and hidden when it is not"))
+    (check (equal (sim-xr-haptics dev) '((:right 0.7 0.1))) "one buzz, on the right")))
+
+(deftest xr-status-and-ears
+  (let* ((scene (xr-scene)) (*scene* scene) (frames 0)
+         (flat (make-raster-backend 16 16))
+         (cam (make-game-object "Flat camera" :position (vec3 0 1.6 0) :tag "MainCamera"))
+         (rig (make-game-object "Rig")))
+    (add-component cam 'camera)
+    (add-component cam 'audio-listener)
+    (add-component rig 'xr-rig :flat-camera nil)
+    (let ((dev (make-simulated-xr-device :width 16 :height 16))
+          (seen '()))
+      (setf (sim-xr-script dev)
+            (lambda (d frame) (setf (sim-xr-status d) (case frame ((0 1) :idle) ((2 3) :draw) (4 :skip) (t :exit)))))
+      (let ((*xr* dev))
+        (run-scene scene :platform (make-headless-platform :frames 7 :backend flat)
+                         :on-frame (lambda (s) (declare (ignore s))
+                                     (push (list (xr-status) (getf (render-stats) :cameras)
+                                                 (enabled (get-component cam 'audio-listener)))
+                                           seen)
+                                     (incf frames))))
+      (setf seen (reverse seen))
+      (check (= frames 7))
+      (check (equal (mapcar #'first seen) '(:idle :idle :draw :draw :skip :idle :idle)) "idle, drawn, skipped, over")
+      (check (third (first seen)) "the flat camera heard while idle")
+      (check (not (third (third seen))) "the head heard while on")
+      (check (third (sixth seen)) "and the flat camera again after")
+      (check (null *xr*) "an :EXIT lets it go")
+      (check (reddish (rgb-at flat 8 8)) "the window drawn again"))))

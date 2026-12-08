@@ -45,14 +45,22 @@
     (unwind-protect
          (loop
            (input-new-frame)
-           (unless (platform-poll platform) (return))
-           (scene-step scene (platform-delta platform))
-           (platform-render platform scene)
-           (when on-frame (funcall on-frame scene))
-           (when *on-frame* (funcall *on-frame* scene))
-           (when *quit* (return))
-           (platform-wait platform))
-      (platform-stop platform))
+           ;; a headset sets the pace: its frame waited for first, its poses read for this step
+           (let ((xr (and *xr* (%xr-begin-frame))))
+             (when (eq xr :exit) (stop-xr))
+             (unless (platform-poll platform) (return))
+             (when xr (%xr-feed-input))
+             (scene-step scene (platform-delta platform))
+             (case xr
+               (:draw (%xr-render scene))
+               (:skip (xr-device-frame-end *xr*))
+               (t (platform-render platform scene)))
+             (when on-frame (funcall on-frame scene))
+             (when *on-frame* (funcall *on-frame* scene))
+             (when *quit* (return))
+             (unless (member xr '(:draw :skip)) (platform-wait platform))))
+      (platform-stop platform)
+      (stop-xr))
     scene))
 
 ;;; ---- headless: no window, a fixed step -------------------------------------------------------------------------

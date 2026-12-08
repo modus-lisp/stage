@@ -41,6 +41,7 @@ kiln's GPU (Metal on the Mac and iPhone, Direct3D 11 on Windows) or through its 
 | `src/anim.lisp` | easing, tweens, curves (Hermite, linear, step), clips of tracks, the animation component with crossfades and events | `AnimationCurve`, `Animation`, tweening |
 | `src/particles.lisp` | particle systems: rate, bursts, shapes, colour and size over life, gravity, drag, world or local space | `ParticleSystem` |
 | `src/obj.lisp`, `src/gltf.lisp` | OBJ + MTL and glTF 2.0 (`.gltf`, `.glb`; meshes, materials, the node tree, animations) as prefabs | model import |
+| `src/xr.lisp` | virtual reality: the `xr-rig` (a play area whose head and hands follow the headset's), both eyes drawn from the head with the headset's own projections, the controllers (`xr-trigger`, `xr-button-down`, `xr-aim-ray`, `xr-haptic`) and as gamepad 0; the device protocol, and a simulated headset for tests | XR Interaction Toolkit's XR Origin, `InputDevices` |
 | `src/app.lisp` | the loop: a platform's events, a step, a picture; the headless platform | the player loop |
 | `kiln/kiln.lisp` | stage on kiln: Metal and HLSL shaders, uploads cached by version, events, kiln-sound, kiln-pad | |
 
@@ -72,6 +73,33 @@ opaque, alpha or additive, and textures keep their filter (linear or nearest) an
 32-bit indices, additive particles and two extra cameras. Draw it with `bin/stage render gpu-check`, and on Windows
 with `STAGE_SCENE=gpu-check` (`VESSEL_SNAPSHOT=file.ppm` saves frame 120).
 
+### In a headset
+
+stage plays in VR through OpenXR (vessel's kiln-xr), so one build reaches:
+- SteamVR: Index, Vive, and a Quest over Steam Link;
+- Meta's PC runtime: a Quest over Link or Air Link;
+- Virtual Desktop.
+
+Put the Khronos loader, `openxr_loader.dll`, beside modus.exe. `demo/windows.lisp` then plays the playground in the
+headset when there is one, and in the window otherwise (`STAGE_VR=0` keeps the window). In the headset:
+- the left stick walks where you look;
+- the right stick flicks a 30° turn;
+- A jumps;
+- the trigger throws from your hand.
+
+A game adds the rig where the play area's floor should be:
+
+```lisp
+(add-component player 'xr-rig :flat-camera nil)   ; NIL: the window has its own camera
+(stage-kiln:start-kiln-xr)                         ; after START-KILN: the headset, or NIL
+(run-scene scene)                                  ; each frame the headset's, both eyes drawn
+```
+
+Without a headset this has been tested against xrsim, vessel's OpenXR runtime with no hardware. xrsim takes scripted
+head and controller motion, writes frames out as pictures, and was run under Khronos's validation layer, on Windows
+with WARP. `bin/test` plays the playground in a simulated headset. It has not been run on a real headset yet.
+On a Quest itself (a standalone app), stage still needs its GLES shaders.
+
 ## Commands
 
 ```
@@ -82,7 +110,7 @@ Draws a glTF / OBJ model (framed from the front and above) or the playground int
 rasterizer. Where the workspace has [pigment](https://github.com/modus-lisp/pigment), the pictures models carry are
 decoded too.
 
-`bin/test` runs every offline test: about 370 checks, a few seconds on SBCL and on Modus.
+`bin/test` runs every offline test: about 410 checks, a few seconds on SBCL and on Modus.
 
 ## Conventions
 
@@ -95,6 +123,8 @@ decoded too.
 
 - No skinned meshes or morph targets: glTF skins load in their bind pose, with a warning.
 - No shadows, render-to-texture or post-processing.
+- VR draws no desktop mirror while the headset is on, and has no hand tracking, passthrough or room-scale walking
+  of the character's collider.
 - Physics has no sleeping and no continuous collision detection. A rigidbody's inertia comes from its first
   collider.
 - The Metal shader has not been compiled here (there is no Mac toolchain on the build box). The HLSL has been

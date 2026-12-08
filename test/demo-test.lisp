@@ -74,3 +74,31 @@
       (check (and (> r 200) (> g 200) (> bl 150)) "additive particles add up to white"))
     (multiple-value-bind (r g bl) (raster-pixel b 74 25)
       (check (and (> r 100) (< g 40) (< bl 40)) "the top right camera clears to its own red"))))
+
+(deftest demo-headset
+  ;; the playground in a headset with no hardware: the head turned left, the left stick pushed, the right flicked,
+  ;; the trigger pulled
+  (let* ((*input* (stage::%make-input)) (scene (stage-demo:make-playground)) (player nil) (yaw0 nil) (pos0 nil)
+         (dev (make-simulated-xr-device :width 48 :height 48
+                                        :head-rotation (quat-axis-angle (vec3 0 1 0) (/ pi 2)))))
+    (setf (sim-xr-script dev)
+          (lambda (d f)
+            (case f
+              (2 (setf player (find-object-of-type 'stage-demo:player)
+                       pos0 (world-position player) yaw0 (stage-demo::player-yaw player)))
+              (4 (sim-xr-set-hand d :right :trigger 1.0))
+              (5 (sim-xr-set-hand d :right :trigger 0.0))
+              (8 (sim-xr-set-hand d :right :stick (vec2 0.9 0)))
+              (9 (sim-xr-set-hand d :right :stick (vec2 0 0)))
+              (10 (sim-xr-set-hand d :left :stick (vec2 0 1)))
+              (70 (sim-xr-set-hand d :left :stick (vec2 0 0))))))
+    (let ((*xr* dev)) (run-scene scene :platform (make-headless-platform :frames 80)))
+    (check (= 1 (length (find-objects-of-type 'stage-demo:ball scene))) "the trigger threw a ball")
+    (check (equal (mapcar #'first (sim-xr-haptics dev)) '(:right)) "and buzzed the right hand")
+    (check-near (- (stage-demo::player-yaw player) yaw0) (- (rad 30)) 1e-4)
+    ;; the head looked left (-X) and the body turned 30 degrees right of that: walked toward -X, a little -Z
+    (let ((d (v- (world-position player) pos0)))
+      (check (< (vx d) -3.0) "the left stick walks where the head looks")
+      (check (< (vz d) -1.0) "... turned by the flick"))
+    (let ((b (sim-xr-backend dev 0)))
+      (check (plusp (length (remove 0 (raster-pixels b)))) "the left eye drawn"))))

@@ -25,6 +25,7 @@
                              (:file "physics")
                              (:file "obj")
                              (:file "gltf")
+                             (:file "xr")
                              (:file "app")
                              (:file "cli"))))
   :in-order-to ((test-op (test-op "stage/test"))))
@@ -42,7 +43,8 @@
                              (:file "assets-test")
                              (:file "render-test")
                              (:file "kiln-stub")
-                             (:file "cli-test")))
+                             (:file "cli-test")
+                             (:file "xr-test")))
                ;; kiln's backend, run against the stubs: its draws, constants, uploads and event decoding
                (:module "kiln" :components ((:file "kiln")))
                (:module "test-kiln" :pathname "test" :components ((:file "kiln-test")))

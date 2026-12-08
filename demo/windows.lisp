@@ -6,6 +6,10 @@
 ;;;; hello3d's: vessel's win-host.lisp answers what modus's Swift and Objective-C host answers there, and Direct3D 11
 ;;;; draws (stage/kiln's HLSL).  VESSEL_WORKSPACE names the workspace; else it is the directory above stage.
 ;;;; STAGE_SCENE=gpu-check draws demo/gpu-check.lisp's scene instead of the playground.
+;;;;
+;;;; A HEADSET: when an OpenXR runtime has one (SteamVR -- a Quest over Steam Link --, Meta's runtime over Link or Air
+;;;; Link, Virtual Desktop), the playground is played in it; the Khronos loader, openxr_loader.dll, beside modus.exe
+;;;; (or KILN_OPENXR_LOADER names it).  STAGE_VR=0: the window only.  STAGE_FRAMES=N quits after N frames.
 
 (defvar *workspace*
   (let ((w (modus-int::%cli-getenv "VESSEL_WORKSPACE")))
@@ -29,11 +33,12 @@
 (load (workspace-file "modus/net/term.lisp"))
 
 (load (workspace-file "vessel/src/win-host.lisp"))
+(load (workspace-file "vessel/src/win-xr.lisp"))
 (vessel-windows:open-window "Stage" 1280 800)
 
 (load (workspace-file "vessel/src/ios-swift.lisp"))
 (vessel-windows:install-bridge)
-(dolist (f '("mac-window" "gpu" "gamepad" "sound"))
+(dolist (f '("mac-window" "gpu" "gamepad" "sound" "xr"))
   (load (workspace-file (concatenate 'string "vessel/src/" f ".lisp"))))
 (setf kiln-sound:*cushion* 4800)        ; waveOut keeps more latency than AudioQueue: 100 ms ahead, as hello3d's
 
@@ -47,4 +52,8 @@
   (handler-case (modus:gc-tenure :promote nil)
     (error (e) (format t "~&stage: gc tenure failed: ~A~%" e))))
 
-(stage-demo:main :scene (if (equal (modus-int::%cli-getenv "STAGE_SCENE") "gpu-check") :gpu-check :playground))
+(let ((n (ignore-errors (parse-integer (modus-int::%cli-getenv "STAGE_FRAMES")))) (frame 0))
+  (when n (setf stage:*on-frame* (lambda (scene) (declare (ignore scene)) (when (>= (incf frame) n) (stage:quit-scene))))))
+
+(stage-demo:main :scene (if (equal (modus-int::%cli-getenv "STAGE_SCENE") "gpu-check") :gpu-check :playground)
+                 :vr (not (equal (modus-int::%cli-getenv "STAGE_VR") "0")))
