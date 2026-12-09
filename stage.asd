@@ -26,6 +26,7 @@
                              (:file "obj")
                              (:file "gltf")
                              (:file "xr")
+                             (:file "xr-interact")
                              (:file "app")
                              (:file "cli"))))
   :in-order-to ((test-op (test-op "stage/test"))))

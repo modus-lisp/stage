@@ -42,6 +42,7 @@ kiln's GPU (Metal on the Mac and iPhone, Direct3D 11 on Windows, OpenGL ES on An
 | `src/particles.lisp` | particle systems: rate, bursts, shapes, colour and size over life, gravity, drag, world or local space | `ParticleSystem` |
 | `src/obj.lisp`, `src/gltf.lisp` | OBJ + MTL and glTF 2.0 (`.gltf`, `.glb`; meshes, materials, the node tree, animations) as prefabs | model import |
 | `src/xr.lisp` | virtual reality: the `xr-rig` (a play area whose head and hands follow the headset's), both eyes drawn from the head with the headset's own projections, the controllers (`xr-trigger`, `xr-button-down`, `xr-aim-ray`, `xr-haptic`) and as gamepad 0; the device protocol, and a simulated headset for tests | XR Interaction Toolkit's XR Origin, `InputDevices` |
+| `src/xr-interact.lisp` | hands at work in a headset: `xr-grabbable` (the grip takes it, near or from `reach` metres; let go, it is thrown with the hand's speed and spin), `xr-pointer` (a beam; `on-pointer-enter`/`-exit`/`-down`/`-up`/`-click`), `xr-locomotion` (smooth walking or a teleport arc, snap or smooth turning about the head) | XR Interaction Toolkit's Grab Interactable, Ray Interactor, Teleportation and Snap Turn |
 | `src/app.lisp` | the loop: a platform's events, a step, a picture; the headless platform | the player loop |
 | `kiln/kiln.lisp` | stage on kiln: Metal and HLSL shaders, uploads cached by version, events, kiln-sound, kiln-pad | |
 
@@ -93,7 +94,9 @@ headset when there is one, and in the window otherwise (`STAGE_VR=0` keeps the w
 - the left stick walks where you look;
 - the right stick flicks a 30° turn;
 - A jumps;
-- the trigger throws from your hand.
+- the right trigger throws a ball from your hand;
+- the grip picks a ball up, the hand at it or aiming at it from up to 4 m; let go and it flies;
+- the left hand points a beam: its trigger makes the ball it rests on hop.
 
 A game adds the rig where the play area's floor should be:
 
@@ -101,6 +104,16 @@ A game adds the rig where the play area's floor should be:
 (add-component player 'xr-rig :flat-camera nil)   ; NIL: the window has its own camera
 (stage-kiln:start-kiln-xr)                         ; after START-KILN: the headset, or NIL
 (run-scene scene)                                  ; each frame the headset's, both eyes drawn
+```
+
+And what the hands do:
+
+```lisp
+(add-component cup 'xr-grabbable)                  ; the grip takes it; let go, it is thrown
+(add-component cup 'xr-grabbable :reach 3.0)       ; ... and from 3 m off it comes to the hand
+(add-component rig-object 'xr-pointer)             ; a beam from the right hand; the trigger presses
+(defmethod on-pointer-click ((b my-button) hand hit) ...)
+(add-component rig-object 'xr-locomotion :move :teleport)  ; or :smooth; :turn :snap or :smooth
 ```
 
 Without a headset this has been tested against xrsim, vessel's OpenXR runtime with no hardware. xrsim takes scripted

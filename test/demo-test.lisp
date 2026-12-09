@@ -102,3 +102,41 @@
       (check (< (vz d) -1.0) "... turned by the flick"))
     (let ((b (sim-xr-backend dev 0)))
       (check (plusp (length (remove 0 (raster-pixels b)))) "the left eye drawn"))))
+
+(deftest demo-headset-hands
+  ;; the playground's balls in a headset, once they have come to rest: the right grip takes one from 2.5 m off, the
+  ;; left hand's pointer makes another hop
+  (let* ((*input* (stage::%make-input)) (scene (stage-demo:make-playground))
+         (player (let ((*scene* scene)) (find-object-of-type 'stage-demo:player)))
+         (dev (make-simulated-xr-device :width 16 :height 16)) (far nil) (other nil) (seen '()))
+    (setf (world-position player) (vec3 0 1.0 6.5))
+    (flet ((aim (d hand at)
+             (let* ((rig (game-object-of (let ((*scene* scene)) (find-object-of-type 'xr-rig))))
+                    (local (vec3 (if (eq hand :left) -0.2 0.2) 1.1 -0.3))
+                    (from (v+ (world-position rig) local)))
+               (sim-xr-set-hand d hand :position local :rotation (quat-look-rotation (v- (world-position at) from))))))
+      (setf (sim-xr-script dev)
+            (lambda (d f)
+              (when (= f 200)
+                (let* ((*scene* scene)
+                       (balls (sort (mapcar #'game-object-of (find-objects-of-type 'stage-demo::hop))
+                                    #'< :key (lambda (b) (vx (world-position b))))))
+                  (setf other (second balls) far (third balls))))          ; at x -2 and x 0, 2.5 m ahead
+              (when (<= 200 f 201) (aim d :right far))
+              (when (<= 200 f 205) (aim d :left other))                      ; it may still be rolling: kept in sight
+              (case f
+                (201 (sim-xr-set-hand d :right :squeeze 1.0))
+                (202 (sim-xr-set-hand d :left :trigger 1.0))
+                (204 (sim-xr-set-hand d :left :trigger 0.0))))))
+    (let ((*xr* dev))
+      (run-scene scene :platform (make-headless-platform :frames 210)
+                       :on-frame (lambda (s) (declare (ignore s))
+                                   (when other
+                                     (push (list (xr-held :right) (vy (rigidbody-velocity (get-component other 'rigidbody)))
+                                                 (frame-count))
+                                           seen)))))
+    (setf seen (reverse seen))
+    (check (and far (eq (first (car (last seen))) (get-component far 'xr-grabbable))) "the grip took the far ball")
+    (check (< (vlength (v- (world-position far) (xr-hand-position :right))) 0.05) "... into the hand")
+    (check (some (lambda (e) (> (second e) 3.0)) (nthcdr 4 seen)) "the pointer's click made the other hop")
+    (check (member :left (mapcar #'first (sim-xr-haptics dev))) "and buzzed the left hand")))

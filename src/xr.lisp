@@ -15,7 +15,7 @@
 ;;;; down :right :primary) -- :PRIMARY (A, X), :SECONDARY (B, Y), :STICK (pressed), :MENU, :TRIGGER and :GRIP (past
 ;;;; half) -- (xr-aim-ray :right) the ray it points along, in the world, (xr-haptic :right 0.6 0.1) a buzz.  And as
 ;;;; gamepad 0, so a game written for a pad plays: the sticks, triggers, A B (right) X Y (left), the grips as the
-;;;; shoulders, the sticks pressed, menu.
+;;;; shoulders, the sticks pressed, menu.  Taking hold of things, pointing, walking and teleporting: xr-interact.lisp.
 ;;;;
 ;;;; A DEVICE is what a headset gives: XR-DEVICE-FRAME waits for its next frame and says :DRAW, :SKIP (it shows nothing
 ;;;; of ours now), :IDLE (no session yet, or paused: draw the window) or :EXIT; then the eyes (XR-DEVICE-EYE: 13 floats,
@@ -241,10 +241,15 @@
                                   (and go (not (%component-destroyed r)) (not (destroyed-p go)) (active-p go))))
                    rigs)))
 
+(defvar *xr-rig-hooks* '()
+  "Functions of (scene) run each frame just after the rigs' heads and hands are posed, before any UPDATE: grabbing,
+   pointing.")
+
 (defun %update-rigs (scene)
   (let ((active (xr-active-p)))
     (dolist (r (%rigs scene))
-      (when (and (enabled r) (xr-rig-head r)) (%update-rig r active)))))
+      (when (and (enabled r) (xr-rig-head r)) (%update-rig r active))))
+  (dolist (h *xr-rig-hooks*) (funcall h scene)))
 
 (pushnew '%update-rigs *frame-hooks*)
 

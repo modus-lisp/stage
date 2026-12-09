@@ -134,6 +134,13 @@
 
 ;;; ---- the goal: a trigger that counts balls, and flashes ----------------------------------------------------------
 
+(defcomponent hop () () (:documentation "Pointed at and clicked in a headset: a hop."))
+
+(defmethod on-pointer-click ((h hop) hand hit)
+  (declare (ignore hit))
+  (let ((rb (get-component h 'rigidbody)))
+    (when rb (add-force rb (vec3 0 5 0) :velocity-change) (xr-haptic hand 0.4 0.05))))
+
 (defcomponent goal () ((flash nil :transient t)))
 
 (defmethod on-trigger-enter ((g goal) other)
@@ -236,7 +243,9 @@
                                          :material (make-material :color (list 0.9 (* 0.18 i) 0.3) :specular 0.6
                                                                   :shininess 48))))
         (setf (collider-bounciness (get-component s 'sphere-collider)) 0.6)
-        (add-component s 'rigidbody :mass 0.5)))
+        (add-component s 'rigidbody :mass 0.5)
+        (add-component s 'xr-grabbable :reach 4.0)     ; in a headset: the grip takes it, from 4 m it comes to the hand
+        (add-component s 'hop)))
     ;; THE PLAYER, with its eye (the main camera, and the ear)
     (let* ((ball (make-ball-prefab))
            (player (make-game-object "Player" :position (vec3 0 1.0 12) :tag "Player")))
@@ -248,7 +257,8 @@
       ;; ITS HEADSET RIG: the play area's floor at the player's feet; the window's eye stays the main camera
       (when vr
         (let ((rig (make-game-object "XR Rig" :parent player :position (vec3 0 -0.9 0))))
-          (add-component rig 'xr-rig :flat-camera nil))))
+          (add-component rig 'xr-rig :flat-camera nil)
+          (add-component rig 'xr-pointer :hand :left))))   ; the left hand points; its trigger makes a ball hop
     ;; THE MAP: looking straight down, top right
     (when minimap
       (let ((map (make-game-object "Map camera" :position (vec3 0 40 0))))
