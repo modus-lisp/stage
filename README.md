@@ -153,8 +153,8 @@ decoded too.
 
 - No skinned meshes or morph targets: glTF skins load in their bind pose, with a warning.
 - No shadows, render-to-texture or post-processing.
-- VR draws no desktop mirror while the headset is on, and has no hand tracking, passthrough or room-scale walking
-  of the character's collider.
+- VR draws no desktop mirror while the headset is on, and has no passthrough or room-scale walking of the
+  character's collider.
 - Modus runs stage's code about 7 to 10 times slower than SBCL. Headless, a playground frame (42 objects, physics and
   the render's command list) takes 0.9 ms on SBCL, 6.4 ms on Modus x64 and 11.8 ms on Modus arm64 on a Raspberry
   Pi 5, which is just inside a headset's 72 Hz frame (13.9 ms) before the GPU's time. Cuttlefish's software GL draws
