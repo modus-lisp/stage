@@ -105,15 +105,24 @@
   (load (workspace-file "stage/demo/android-test.lisp")))
 ;; an asset stage-prof (android-apk.sh prof) says N: modus's tools/prof samples the game's own thread (:THREAD T, a
 ;; timer on its CPU clock) from frame 60 for N frames, every millisecond the kernel allows, into prof.samples and
-;; prof.samples.jitmap beside this file.  "N wall" (STAGE_PROF_WALL=1) samples it in real time instead, waits included:
+;; prof.samples.jitmap in PROF-DIR.  "N wall" (STAGE_PROF_WALL=1) samples it in real time instead, waits included:
 ;; where a frame's time goes, the GPU's and the compositor's waits too.  Read them with modus's tools/prof/prof.py and
 ;; the image (or its symbol map).
+;; The profile goes to the app's external files directory (/sdcard/Android/data/PACKAGE/files/, made by asking for it),
+;; which adb pull reads on a retail headset or phone -- no root, no debuggable build; the workspace when there is none.
+(defun prof-dir ()
+  (or (ignore-errors
+       (let* ((d (modus-jni:jcall modus-jni:+activity+ "getExternalFilesDir" "(Ljava/lang/String;)Ljava/io/File;" nil))
+              (p (and d (modus-jni:jcall d "getAbsolutePath" "()Ljava/lang/String;"))))
+         (when d (modus-jni:jfree d))
+         (and (stringp p) (plusp (length p)) (concatenate 'string p "/"))))
+      *workspace*))
 (let* ((a (asset-text "stage-prof"))
        (n (and a (parse-integer a :junk-allowed t)))
        (wall (and a (search "wall" a) t)))
   (when n
     (load (workspace-file "modus/tools/prof/prof.lisp"))
-    (let ((k 0) (path (workspace-file "prof.samples")))
+    (let ((k 0) (path (concatenate 'string (prof-dir) "prof.samples")))
       (flet ((hook (scene)
                (declare (ignore scene))
                (incf k)
