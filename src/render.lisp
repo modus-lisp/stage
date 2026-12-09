@@ -257,6 +257,23 @@
   "While bound, RENDER-SCENE draws one eye of a headset (xr.lisp): a plist, :CAMERA (whose clear, culling mask and
    layers it takes), :VIEW and :PROJECTION (matrices), :POSITION (the eye's, in the world); the whole view.")
 
+(defvar *candidates* (list nil nil nil) "(scene frame entries): a headset frame's, shared by its eyes.")
+
+(defun %candidates (scene cam)
+  "CAM's renderers this frame, as (renderer material bounds . where): live, in its culling mask, with what culling
+   and sorting read.  A headset's eyes see one frame from one camera: the second eye's are the first's."
+  (let ((c *candidates*) (frame (scene-frame scene)))
+    (if (and *render-eye* (eq (first c) scene) (eql (second c) frame) (eq (car (third c)) cam))
+        (cdr (third c))
+        (let ((entries
+                (loop for r in (%renderables scene 'renderer)
+                      when (and (%live-p r) (logbitp (layer (game-object-of r)) (camera-culling-mask cam)))
+                        collect (let ((b (renderer-bounds r)))
+                                  (list* r (if (typep r 'mesh-renderer) (or (mesh-renderer-material r) (default-material)))
+                                         b (if b (aabb-center b) (world-position r)))))))
+          (when *render-eye* (setf *candidates* (list scene frame (cons cam entries))))
+          entries))))
+
 (defun render-scene (backend &optional (scene *scene*))
   "Draw SCENE through BACKEND: every live camera, in DEPTH order (or *RENDER-EYE*'s).  Returns the stats
    (*RENDER-STATS*)."
@@ -287,16 +304,14 @@
                                       :ambient (scene-ambient scene) :fog (scene-fog scene)))
                    (solid '()) (clear '()))
               (backend-begin-camera backend frame)
-              (dolist (r (%renderables scene 'renderer))
-                (when (and (%live-p r) (logbitp (layer (game-object-of r)) (camera-culling-mask cam)))
-                  (let ((b (renderer-bounds r)))
-                    (if (and b (not (frustum-aabb-p planes b)))
-                        (incf culled)
-                        (let* ((mat (if (typep r 'mesh-renderer) (or (mesh-renderer-material r) (default-material))))
-                               (d (if b (vdistance-sq (aabb-center b) eye) (vdistance-sq (world-position r) eye))))
-                          (if (and mat (not (material-transparent mat)))
-                              (push (list r mat d) solid)
-                              (push (list r mat d) clear)))))))
+              (dolist (e (%candidates scene cam))
+                (destructuring-bind (r mat b . pos) e
+                  (if (and b (not (frustum-aabb-p planes b)))
+                      (incf culled)
+                      (let ((d (vdistance-sq pos eye)))
+                        (if (and mat (not (material-transparent mat)))
+                            (push (list r mat d) solid)
+                            (push (list r mat d) clear))))))
               ;; solid: by material, then nearest first (fewer pixels shaded twice); see-through: by sorting order,
               ;; then farthest first
               (let ((order (make-hash-table :test 'eq)) (n 0))

@@ -48,7 +48,8 @@
    ;; the running state
    (particles (make-array 0 :adjustable t :fill-pointer t) :transient t)
    (playing nil :transient t) (clock 0.0 :transient t) (owed 0.0 :transient t) (burst-index 0 :transient t)
-   (mesh nil :transient t) (random (make-random-state t) :transient t)))
+   (mesh nil :transient t) (random (make-random-state t) :transient t)
+   (built nil :transient t :accessor %particles-built)))
 
 ;; a particle: position, velocity, age, life, size, a seed for its own variation
 (defstruct (particle (:constructor %make-particle (position velocity life size)))
@@ -59,14 +60,37 @@
       (let ((lo (f (first spec))) (hi (f (second spec)))) (+ lo (* (- hi lo) (random 1.0 state))))
       (f spec)))
 
-(defun %ramp (ramp u)
-  "RAMP ((u value) ...) at U, values numbers or vectors, linear between."
-  (let ((prev (first ramp)))
-    (dolist (k (rest ramp) (second prev))
-      (when (<= u (first k))
-        (let* ((u0 (first prev)) (u1 (first k)) (s (if (= u1 u0) 1.0 (/ (- u u0) (- u1 u0)))))
-          (return (if (numberp (second k)) (lerpf (second prev) (second k) s) (vlerp (second prev) (second k) s)))))
-      (setf prev k))))
+(defun %compiled-ramp (ramp width)
+  "RAMP ((u value) ...) as (KNOTS . VALUES): its u's, and its values WIDTH floats each, as float vectors."
+  (let* ((n (length ramp)) (us (make-array n :element-type 'single-float))
+         (vs (make-array (* n width) :element-type 'single-float :initial-element 0.0)))
+    (loop for (u v) in ramp for i from 0
+          do (setf (aref us i) (f u))
+             (if (numberp v)
+                 (setf (aref vs (* i width)) (f v))
+                 (dotimes (k width) (setf (aref vs (+ (* i width) k)) (f (elt v k))))))
+    (cons us vs)))
+
+(defun %ramps (ps)
+  "PS's colour and size ramps compiled, (colour-knots colour-values size-knots size-values): once a draw, not once a
+   particle -- read afresh, as a ramp may be changed in place."
+  (let ((cr (%compiled-ramp (particle-system-colors ps) 4)) (sr (%compiled-ramp (particle-system-sizes ps) 1)))
+    (list (car cr) (cdr cr) (car sr) (cdr sr))))
+
+(defmacro %with-ramp (((ia ib s) knots u) &body body)
+  "IA and IB, the knots of KNOTS (a float vector) U lies between, and S, how far from IA's: as a ramp is read (before
+   the first knot, its first stretch; past the last, the last value)."
+  (let ((p (gensym "P")) (k (gensym "K")) (u0 (gensym "U0")) (u1 (gensym "U1")))
+    `(let ((,ia 0) (,ib 0) (,s 0.0) (,p 0))
+       (declare (type fixnum ,ia ,ib ,p) (type single-float ,s))
+       (loop for ,k of-type fixnum from 1 below (length ,knots)
+             do (if (<= ,u (aref ,knots ,k))
+                    (let ((,u0 (aref ,knots ,p)) (,u1 (aref ,knots ,k)))
+                      (declare (type single-float ,u0 ,u1))
+                      (setf ,ia ,p ,ib ,k ,s (if (= ,u1 ,u0) 1.0 (/ (- ,u ,u0) (- ,u1 ,u0))))
+                      (return))
+                    (setf ,p ,k ,ia ,k ,ib ,k)))
+       ,@body)))
 
 (defmethod on-enable ((ps particle-system))
   (when (particle-system-play-on-awake ps) (play-particles ps)))
@@ -170,23 +194,37 @@
         (let ((b (aabb-expand (make-aabb lo hi) big)))
           (if (eq (particle-system-space ps) :local) (aabb-transform b (world-matrix ps)) b))))))
 
-(defun %particle-quad (verts o pos right up c s alpha255)
-  "One particle's four corners into VERTS from O: POS +/- S along RIGHT and UP, colour C, its alpha (times 2, in the
-   u coordinate's integer part) ALPHA255."
-  (declare (type vec verts pos right up c) (type fixnum o) (type single-float s alpha255))
-  (macrolet ((corner (k sx sy tu tv)
-               `(let ((o (+ o (* ,k +vertex-floats+))))
-                  (declare (type fixnum o))
-                  (setf (aref verts o) (+ (aref pos 0) (* ,sx s (aref right 0)) (* ,sy s (aref up 0)))
-                        (aref verts (+ o 1)) (+ (aref pos 1) (* ,sx s (aref right 1)) (* ,sy s (aref up 1)))
-                        (aref verts (+ o 2)) (+ (aref pos 2) (* ,sx s (aref right 2)) (* ,sy s (aref up 2)))
-                        (aref verts (+ o 3)) (aref c 0) (aref verts (+ o 4)) (aref c 1) (aref verts (+ o 5)) (aref c 2)
-                        (aref verts (+ o 6)) (+ ,tu alpha255) (aref verts (+ o 7)) ,tv))))
-    (corner 0 -1.0 -1.0 0.0 1.0)
-    (corner 1 1.0 -1.0 1.0 1.0)
-    (corner 2 1.0 1.0 1.0 0.0)
-    (corner 3 -1.0 1.0 0.0 0.0)
-    nil))
+(defun %particle-vertices (verts o pos age life size cu cv su sv right up)
+  "One particle's four corners into VERTS from O: at POS, AGE into LIFE, its colour and size from the compiled ramps
+   CU CV and SU SV, facing RIGHT and UP; its alpha (times 2) in the u coordinate's integer part.  No call inside but
+   ROUND's, so its floats stay unboxed on Modus."
+  (declare (type vec verts pos cu cv su sv right up) (type fixnum o) (type single-float age life size))
+  (let ((u (/ age life)))
+    (declare (type single-float u))
+    (%with-ramp ((ca cb cs) cu u)
+      (%with-ramp ((sa sb ss) su u)
+        (let* ((a4 (* 4 ca)) (b4 (* 4 cb))
+               (r (+ (aref cv a4) (* (- (aref cv b4) (aref cv a4)) cs)))
+               (g (+ (aref cv (+ a4 1)) (* (- (aref cv (+ b4 1)) (aref cv (+ a4 1))) cs)))
+               (b (+ (aref cv (+ a4 2)) (* (- (aref cv (+ b4 2)) (aref cv (+ a4 2))) cs)))
+               (al (+ (aref cv (+ a4 3)) (* (- (aref cv (+ b4 3)) (aref cv (+ a4 3))) cs)))
+               (sz (+ (aref sv sa) (* (- (aref sv sb) (aref sv sa)) ss)))
+               (s (* (* 0.5 size) sz))
+               (alpha255 (* 2.0 (float (the fixnum (round (* 255.0 (max 0.0 (min 1.0 al))))) 1.0))))
+          (declare (type fixnum a4 b4) (type single-float r g b al sz s alpha255))
+          (macrolet ((corner (k sx sy tu tv)
+                       `(let ((o (+ o (* ,k +vertex-floats+))))
+                          (declare (type fixnum o))
+                          (setf (aref verts o) (+ (aref pos 0) (* ,sx s (aref right 0)) (* ,sy s (aref up 0)))
+                                (aref verts (+ o 1)) (+ (aref pos 1) (* ,sx s (aref right 1)) (* ,sy s (aref up 1)))
+                                (aref verts (+ o 2)) (+ (aref pos 2) (* ,sx s (aref right 2)) (* ,sy s (aref up 2)))
+                                (aref verts (+ o 3)) r (aref verts (+ o 4)) g (aref verts (+ o 5)) b
+                                (aref verts (+ o 6)) (+ ,tu alpha255) (aref verts (+ o 7)) ,tv))))
+            (corner 0 -1.0 -1.0 0.0 1.0)
+            (corner 1 1.0 -1.0 1.0 1.0)
+            (corner 2 1.0 1.0 1.0 0.0)
+            (corner 3 -1.0 1.0 0.0 0.0)
+            nil))))))
 
 (defun %sort-far-first (arr n eye)
   "ARR's first N particles in place, farthest from EYE first: an insertion sort, as good as linear on last frame's
@@ -211,7 +249,14 @@
 
 (defmethod %draw-custom (backend (ps particle-system) frame)
   "The live particles as quads facing the camera, built into one mesh and drawn."
-  (let* ((arr (particle-system-particles ps)) (n (fill-pointer arr)))
+  (let* ((arr (particle-system-particles ps)) (n (fill-pointer arr)) (mesh (particle-system-mesh ps)))
+    ;; a headset's second eye: the same head turn, so the same quads; drawn again, not rebuilt (sorted for the first
+    ;; eye, 6 cm away, as single-pass stereo sorts once a frame)
+    (when (and (plusp n) mesh *render-eye* (eql (%particles-built ps) (scene-frame)))
+      (return-from %draw-custom
+        (backend-draw-mesh backend mesh (particle-system-material ps)
+                           (if (eq (particle-system-space ps) :local) (world-matrix ps) (mat4-identity)))))
+    (setf (%particles-built ps) (and *render-eye* (scene-frame)))
     (when (plusp n)
       (let* ((view (frame-view frame))
              ;; the camera's right and up in the world: the view matrix's first two rows
@@ -221,8 +266,7 @@
                        (setf (particle-system-mesh ps) (make-mesh :vertices (vzero 0) :indices '() :name "particles"))))
              (verts (make-array (* n 4 +vertex-floats+) :element-type 'single-float))
              (indices (make-array (* n 6) :element-type '(unsigned-byte 32)))
-             (local (eq (particle-system-space ps) :local))
-             (colors (particle-system-colors ps)) (sizes (particle-system-sizes ps)))
+             (local (eq (particle-system-space ps) :local)))
         (when local
           ;; the camera's axes in the object's space, so the quads still face it
           (let ((inv (world-to-local ps)))
@@ -230,12 +274,15 @@
         ;; farthest first, so see-through ones lay over one another rightly
         (let ((eye (if local (inverse-transform-point ps (frame-eye frame)) (frame-eye frame))))
           (%sort-far-first arr n eye))
-        (dotimes (i n)
-          (let* ((p (aref arr i)) (u (/ (particle-age p) (particle-life p)))
-                 (c (%ramp colors u)) (s (f (* 0.5 (particle-size p) (%ramp sizes u))))
-                 (alpha255 (f (* 2 (round (* 255 (clampf (vw c) 0.0 1.0)))))))
-            (%particle-quad verts (* i 4 +vertex-floats+) (particle-position p) right up c s alpha255)
-            (loop for k in '(0 1 2 0 2 3) for j from 0 do (setf (aref indices (+ (* i 6) j)) (+ (* i 4) k)))))
+        (destructuring-bind (cu cv su sv) (%ramps ps)
+          (dotimes (i n)
+            (let ((p (aref arr i)))
+              (%particle-vertices verts (* i 4 +vertex-floats+) (particle-position p)
+                                  (f (particle-age p)) (f (particle-life p)) (f (particle-size p)) cu cv su sv right up)
+              (let ((o (* i 6)) (b (* i 4)))
+                (declare (type fixnum o b))
+                (setf (aref indices o) b (aref indices (+ o 1)) (+ b 1) (aref indices (+ o 2)) (+ b 2)
+                      (aref indices (+ o 3)) b (aref indices (+ o 4)) (+ b 2) (aref indices (+ o 5)) (+ b 3))))))
         (setf (mesh-vertices mesh) verts (mesh-indices mesh) indices)
         (mesh-changed mesh)
         (backend-draw-mesh backend mesh
