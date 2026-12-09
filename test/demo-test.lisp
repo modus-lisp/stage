@@ -141,13 +141,20 @@
     (check (some (lambda (e) (> (second e) 3.0)) (nthcdr 4 seen)) "the pointer's click made the other hop")
     (check (member :left (mapcar #'first (sim-xr-haptics dev))) "and buzzed the left hand")))
 
+(defparameter *stage-root*
+  (merge-pathnames "../" (make-pathname :name nil :type nil :defaults #.(or *compile-file-truename* *load-truename*))))
+
 (deftest demo-android-loads-every-file
   ;; demo/android.lisp loads stage's sources itself (no ASDF on the phone): the same files as stage.asd's, in its order
-  (let* ((asd (mapcar #'asdf:component-name
-                      (asdf:component-children (asdf:find-component (asdf:find-system "stage") "src"))))
-         (text (uiop:read-file-string (asdf:system-relative-pathname "stage" "demo/android.lisp")))
+  (let* ((asd (with-open-file (in (merge-pathnames "stage.asd" *stage-root*))
+                (let* ((*package* (find-package '#:stage-test)) (form (read in))     ; (defsystem "stage" ...)
+                       (src (find "src" (getf (cddr form) :components) :key #'second :test #'equal)))
+                  (mapcar #'second (getf (cddr src) :components)))))
+         (text (with-open-file (in (merge-pathnames "demo/android.lisp" *stage-root*))
+                 (let ((s (make-string (file-length in)))) (subseq s 0 (read-sequence s in)))))
          (listed (loop with at = 0 and key = "\"stage/src/"
                        for i = (search key text :start2 at) while i
                        collect (let ((e (position #\" text :start (+ i (length key)))))
                                  (prog1 (subseq text (+ i (length key)) e) (setf at e))))))
+    (check (> (length asd) 15) "stage.asd's files read")
     (check (equal listed (remove "cli" asd :test #'string=)) "android.lisp loads stage.asd's files, in order")))
