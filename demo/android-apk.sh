@@ -1,11 +1,12 @@
 #!/bin/sh
-# android-apk.sh IMAGE OUT.apk [test] [gpu-check] [vr] [xrsim] [emissary] -- stage's playground as an Android app (demo/android.lisp):
-# vessel's host/android/build-apk.sh with the files it loads packed as assets, from the workspace stage is in
-# (VESSEL_WORKSPACE, else the directory above stage).  IMAGE is modus's Linux AArch64 CLI.  "test" adds the asset
-# stage-test (demo/android-test.lisp checks the running game: "== " lines in logcat); "gpu-check" draws
-# demo/gpu-check.lisp's scene instead of the playground.  "vr" makes a headset's app (a Quest's: OpenXR, the
-# playground's XR rig); "xrsim" with it packs vessel's xrsim as the runtime, a headset with no hardware for an
-# emulator, played by demo/vr-test.script, its frames dumped as xr-NNN.ppm in the app's data dir.  "emissary" packs
+# android-apk.sh IMAGE OUT.apk [test] [gpu-check] [prof] [vr] [xrsim] [emissary] -- stage's playground as an Android app
+# (demo/android.lisp): vessel's host/android/build-apk.sh with the files it loads packed as assets, from the workspace
+# stage is in (VESSEL_WORKSPACE, else the directory above stage).  IMAGE is modus's Linux AArch64 CLI.  "test" adds the
+# asset stage-test (demo/android-test.lisp checks the running game: "== " lines in logcat); "gpu-check" draws
+# demo/gpu-check.lisp's scene instead of the playground.  "prof" profiles the game's thread for STAGE_PROF_FRAMES frames
+# (default 300) with modus's tools/prof: prof.samples in the app's files dir.  "vr" makes a headset's app (a Quest's:
+# OpenXR, the playground's XR rig); "xrsim" with it packs vessel's xrsim as the runtime, a headset with no hardware for
+# an emulator, played by demo/vr-test.script, its frames dumped as xr-NNN.ppm in the app's data dir.  "emissary" packs
 # emissary (and cl-nostr, its crypto and Quicklisp's bordeaux-threads) and runs one in the app: requests from its
 # principals, as NIP-17 DMs on the relay STAGE_EMISSARY_RELAY, are evaluated in the running game between frames
 # (emissary:local-eval).  EMISSARY_DIR holds its emissary.key and allow.txt (the principals); they are packed into the
@@ -30,6 +31,8 @@ for opt in "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; do
     "") ;;
     test) echo test > "$A/stage-test" ;;
     gpu-check) echo gpu-check > "$A/stage-scene" ;;
+    prof) echo "${STAGE_PROF_FRAMES:-300}" > "$A/stage-prof"
+          mkdir -p "$A/modus/tools/prof"; cp "$WS/modus/tools/prof/prof.lisp" "$A/modus/tools/prof/" ;;
     vr) echo vr > "$A/stage-vr"; export MODUS_ANDROID_VR=1 ;;
     xrsim) sh "$WS/vessel/host/xrsim/build.sh" android >&2
            export MODUS_ANDROID_XRSIM="$WS/vessel/host/xrsim/libxrsim.so"
@@ -51,7 +54,7 @@ for opt in "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; do
       mkdir -p "$A/emissary-config"
       cp "$EMISSARY_DIR/emissary.key" "$EMISSARY_DIR/allow.txt" "$A/emissary-config/"
       echo "$STAGE_EMISSARY_RELAY" > "$A/stage-emissary" ;;
-    *) echo "android-apk.sh: test, gpu-check, vr, xrsim, emissary, or nothing" >&2; exit 2 ;;
+    *) echo "android-apk.sh: test, gpu-check, prof, vr, xrsim, emissary, or nothing" >&2; exit 2 ;;
   esac
 done
 MODUS_ANDROID_ASSETS=$A sh "$WS/vessel/host/android/build-apk.sh" "$1" "$2" "$STAGE/demo/android.lisp"
