@@ -15,7 +15,7 @@
 
 (in-package #:stage)
 
-(defexport platform *platform* platform-start platform-poll platform-delta platform-render platform-wait
+(defexport platform *platform* *tenure-heap* platform-start platform-poll platform-delta platform-render platform-wait
   platform-stop platform-backend run-scene quit-scene *quit*
   headless-platform make-headless-platform headless-platform-frame *on-frame*)
 
@@ -36,12 +36,29 @@
 
 (defun quit-scene () (setf *quit* t))
 
+(defvar *tenure-heap* t
+  "On Modus, the first RUN-SCENE on a real platform (not headless) makes the heap as it is then -- the code, the
+   assets, the scene -- an old space its collector no longer copies (GC-TENURE): a collection then pauses ~2 ms on
+   the Pi 5, not ~25, which a headset shows as a dropped frame or four.  NIL leaves the heap alone; an image
+   saved later (SAVE-IMAGE refuses a tenured heap) should be built headless or with this NIL.")
+
+(defvar *tenured* nil "Whether %TENURE-HEAP has run in this process.")
+
+(defun %tenure-heap (platform)
+  (when (and *tenure-heap* (not *tenured*) (not (typep platform 'headless-platform)))
+    (setf *tenured* t)
+    #+modus
+    (let ((f (loop for p in (list-all-packages)
+                   thereis (let ((x (find-symbol "GC-TENURE" p))) (and x (fboundp x) x)))))
+      (when f (handler-case (funcall f) (error () nil))))))
+
 (defun run-scene (&optional (scene *scene*) &key (platform *platform*) on-frame)
   "Run SCENE until the window closes or QUIT-SCENE: each frame the events, a step of the scene, a picture.  Returns
    the scene."
   (unless platform (error "stage: no platform -- load kiln/kiln.lisp, or pass :PLATFORM (make-headless-platform)"))
   (let ((*scene* scene) (*quit* nil))
     (platform-start platform scene)
+    (%tenure-heap platform)
     (unwind-protect
          (loop
            (input-new-frame)
