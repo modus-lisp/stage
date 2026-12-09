@@ -17,6 +17,12 @@
 ;;;; gamepad 0, so a game written for a pad plays: the sticks, triggers, A B (right) X Y (left), the grips as the
 ;;;; shoulders, the sticks pressed, menu.  Taking hold of things, pointing, walking and teleporting: xr-interact.lisp.
 ;;;;
+;;;; BARE HANDS (a Quest's hand tracking, an Index's fingers): with no controller in a hand and its joints tracked,
+;;;; the hand stands in for one -- the grip at the palm, a pinch (thumb to forefinger) the trigger, a fist the grip,
+;;;; the aim a ray from the shoulder through the pinch -- so what is written for controllers works with hands.
+;;;; (xr-hand-tracking-p :right), (xr-hand-joint-position :right :index-tip), (xr-pinch :right) 0..1, (xr-fist :left);
+;;;; the joints are OpenXR's 26 (*XR-HAND-JOINTS*).  The rig draws dots at the hand's joints in place of the box.
+;;;;
 ;;;; A DEVICE is what a headset gives: XR-DEVICE-FRAME waits for its next frame and says :DRAW, :SKIP (it shows nothing
 ;;;; of ours now), :IDLE (no session yet, or paused: draw the window) or :EXIT; then the eyes (XR-DEVICE-EYE: 13 floats,
 ;;;; position, orientation x y z w, the field of view's angles left right up down, width, height) and the hands
@@ -33,7 +39,9 @@
   xr-trigger xr-squeeze xr-stick xr-button-held xr-button-down xr-button-up xr-tracked-p
   xr-hand-position xr-hand-rotation xr-aim-ray xr-haptic *xr-gamepad*
   simulated-xr-device make-simulated-xr-device sim-xr-head-position sim-xr-head-rotation sim-xr-hand sim-xr-set-hand
-  sim-xr-backend sim-xr-haptics sim-xr-frames sim-xr-status sim-xr-script)
+  sim-xr-backend sim-xr-haptics sim-xr-frames sim-xr-status sim-xr-script
+  xr-device-hand-joints *xr-hand-joints* xr-hand-tracking-p xr-hand-joint-position xr-hand-joint-rotation
+  xr-hand-joint-radius xr-pinch xr-fist xr-rig-hand-joints)
 
 ;;; ---- the device --------------------------------------------------------------------------------------------------
 
@@ -49,6 +57,10 @@
   (:method ((d xr-device) i into) (declare (ignore i into)) nil))
 (defgeneric xr-device-eye-backend (device i) (:documentation "The backend eye I is drawn into this frame, or NIL."))
 (defgeneric xr-device-frame-end (device) (:method ((d xr-device)) nil))
+(defgeneric xr-device-hand-joints (device i into)
+  (:documentation "Hand I's joints, when it is tracked as a hand: into INTO (208 single-floats: 26 joints in
+   *XR-HAND-JOINTS*' order, each position x y z, orientation x y z w, radius), INTO; NIL when not.")
+  (:method ((d xr-device) i into) (declare (ignore i into)) nil))
 (defgeneric xr-device-haptic (device i amplitude seconds) (:method ((d xr-device) i a s) (declare (ignore i a s)) nil))
 (defgeneric xr-device-stop (device) (:method ((d xr-device)) nil))
 (defgeneric xr-device-name (device) (:method ((d xr-device)) (string-downcase (class-name (class-of d)))))
@@ -60,6 +72,9 @@
   (eyes (vector (%xr-floats 13) (%xr-floats 13)))
   (hands (vector (%xr-floats 20) (%xr-floats 20)))
   (have (vector nil nil))
+  (joints (vector (%xr-floats 208) (%xr-floats 208)))
+  (have-joints (vector nil nil))
+  (by-hand (vector nil nil))                   ; T: the hand's 20 floats were made from its joints
   (bits (vector 0 0))
   (old-bits (vector 0 0)))
 
@@ -90,10 +105,67 @@
     (when (member status '(:draw :skip))
       (dotimes (i (min 2 (xr-device-eye-count *xr*))) (xr-device-eye *xr* i (aref (%xs-eyes s) i)))
       (dotimes (i 2)
-        (let ((h (aref (%xs-hands s) i)))
+        (let ((h (aref (%xs-hands s) i)) (j (aref (%xs-joints s) i)))
           (setf (aref (%xs-have s) i) (and (xr-device-hand *xr* i h) t)
-                (aref (%xs-bits s) i) (if (aref (%xs-have s) i) (%hand-bits h) 0)))))
+                (aref (%xs-have-joints s) i) (and (xr-device-hand-joints *xr* i j) t)
+                (aref (%xs-by-hand s) i) nil)
+          ;; no controller there, the hand itself is: it stands in for one
+          (when (and (aref (%xs-have-joints s) i)
+                     (not (and (aref (%xs-have s) i) (logbitp 0 (round (aref h 19))))))
+            (%hand-from-joints h j i s)
+            (setf (aref (%xs-have s) i) t (aref (%xs-by-hand s) i) t))
+          (setf (aref (%xs-bits s) i) (if (aref (%xs-have s) i) (%hand-bits h) 0)))))
     status))
+
+;;; ---- bare hands ----------------------------------------------------------------------------------------------------
+
+(defparameter *xr-hand-joints*
+  '(:palm :wrist :thumb-metacarpal :thumb-proximal :thumb-distal :thumb-tip
+    :index-metacarpal :index-proximal :index-intermediate :index-distal :index-tip
+    :middle-metacarpal :middle-proximal :middle-intermediate :middle-distal :middle-tip
+    :ring-metacarpal :ring-proximal :ring-intermediate :ring-distal :ring-tip
+    :little-metacarpal :little-proximal :little-intermediate :little-distal :little-tip)
+  "A hand's joints in OpenXR's order (XR_EXT_hand_tracking).")
+
+(defun %joint-index (joint)
+  (if (integerp joint) joint (or (position joint *xr-hand-joints*) (error "no hand joint ~S" joint))))
+
+(declaim (inline %jd))
+(defun %jd (j a b)
+  "The distance between joints A and B (indices) in J."
+  (let ((a (* 8 a)) (b (* 8 b)))
+    (sqrt (+ (expt (- (aref j a) (aref j b)) 2) (expt (- (aref j (+ a 1)) (aref j (+ b 1))) 2)
+             (expt (- (aref j (+ a 2)) (aref j (+ b 2))) 2)))))
+
+(defun %pinch-of (j)
+  "0..1: the thumb's tip to the forefinger's, 1 touching (under 1.5 cm), 0 apart (over 5 cm)."
+  (max 0.0 (min 1.0 (/ (- 0.05 (%jd j 5 10)) 0.035))))
+
+(defun %fist-of (j)
+  "0..1: the middle, ring and little fingers' tips to the palm, 1 curled in (under 4 cm), 0 open (over 8 cm)."
+  (let ((d (/ (+ (%jd j 15 0) (%jd j 20 0) (%jd j 25 0)) 3)))
+    (max 0.0 (min 1.0 (/ (- 0.08 d) 0.04)))))
+
+(defun %hand-from-joints (h j i s)
+  "H (a hand's 20 floats) from its joints J: grip at the palm, aim from the shoulder through between the thumb's and
+   forefinger's knuckles, the pinch as the trigger, a fist as the squeeze."
+  (replace h j :start2 0 :end2 7)                                  ; the palm's pose
+  (let* ((eye (aref (%xs-eyes s) 0)) (eye1 (aref (%xs-eyes s) 1))
+         (head (vec3 (* 0.5 (+ (aref eye 0) (aref eye1 0))) (* 0.5 (+ (aref eye 1) (aref eye1 1)))
+                     (* 0.5 (+ (aref eye 2) (aref eye1 2)))))
+         (look (quat-rotate (quat (aref eye 3) (aref eye 4) (aref eye 5) (aref eye 6)) (vec3 0 0 -1)))
+         (flat (let ((v (vec3 (vx look) 0 (vz look)))) (if (> (vlength-sq v) 1e-8) (vnormalize v) (vec3 0 0 -1))))
+         (side (vcross flat (vec3 0 1 0)))                          ; the head's right, level
+         (shoulder (v+ (v+ head (v* side (if (= i 0) -0.17 0.17))) (vec3 0 -0.2 0)))
+         (origin (vec3 (* 0.5 (+ (aref j (* 8 3)) (aref j (* 8 7)))) (* 0.5 (+ (aref j (+ 1 (* 8 3))) (aref j (+ 1 (* 8 7)))))
+                       (* 0.5 (+ (aref j (+ 2 (* 8 3))) (aref j (+ 2 (* 8 7)))))))
+         (dir (v- origin shoulder))
+         (q (quat-look-rotation (if (> (vlength-sq dir) 1e-8) dir flat))))
+    (setf (aref h 7) (vx origin) (aref h 8) (vy origin) (aref h 9) (vz origin)
+          (aref h 10) (aref q 0) (aref h 11) (aref q 1) (aref h 12) (aref q 2) (aref h 13) (aref q 3)
+          (aref h 14) (%pinch-of j) (aref h 15) (%fist-of j)
+          (aref h 16) 0.0 (aref h 17) 0.0 (aref h 18) 0.0 (aref h 19) 3.0))
+  h)
 
 (defun %xr-feed-input ()
   "The controllers as gamepad *XR-GAMEPAD*, after the platform's own events."
@@ -132,6 +204,35 @@
   (let ((i (%hand-index hand)) (bit (%button-bit button)))
     (and (not (logbitp bit (aref (%xs-bits *xr-state*) i))) (logbitp bit (aref (%xs-old-bits *xr-state*) i)))))
 
+(defun xr-hand-tracking-p (hand)
+  "Whether HAND is tracked as a hand (its joints known) -- and, with no controller in it, standing in for one."
+  (and (xr-active-p) (aref (%xs-have-joints *xr-state*) (%hand-index hand)) t))
+
+(defun %joint-at (hand joint)
+  (let ((j (aref (%xs-joints *xr-state*) (%hand-index hand))))
+    (values j (* 8 (%joint-index joint)))))
+
+(defun xr-hand-joint-position (hand joint &optional (rig (find-object-of-type 'xr-rig)))
+  "Where HAND's JOINT (a keyword of *XR-HAND-JOINTS*, or its index) is, in the world."
+  (multiple-value-bind (j at) (%joint-at hand joint)
+    (mat4-point (%rig-pose-matrix rig) (%pose-position j at))))
+
+(defun xr-hand-joint-rotation (hand joint &optional (rig (find-object-of-type 'xr-rig)))
+  "How HAND's JOINT is turned, in the world: -Z toward the finger's tip, +Y the back of the hand."
+  (multiple-value-bind (j at) (%joint-at hand joint)
+    (quat-normalize (quat* (if rig (world-rotation rig) (quat-identity)) (%pose-rotation j at)))))
+
+(defun xr-hand-joint-radius (hand joint)
+  (multiple-value-bind (j at) (%joint-at hand joint) (aref j (+ at 7))))
+
+(defun xr-pinch (hand)
+  "0..1: how nearly HAND's thumb and forefinger touch (0 when it is not tracked as a hand)."
+  (if (xr-hand-tracking-p hand) (%pinch-of (aref (%xs-joints *xr-state*) (%hand-index hand))) 0.0))
+
+(defun xr-fist (hand)
+  "0..1: how closed HAND is (0 when it is not tracked as a hand)."
+  (if (xr-hand-tracking-p hand) (%fist-of (aref (%xs-joints *xr-state*) (%hand-index hand))) 0.0))
+
 (defun xr-haptic (hand amplitude seconds)
   "Buzz HAND's controller: AMPLITUDE 0..1, for SECONDS."
   (when (xr-active-p) (xr-device-haptic *xr* (%hand-index hand) amplitude seconds)))
@@ -151,6 +252,9 @@
 (defcomponent xr-rig ()
   ((flat-camera t :documentation "The head's camera draws the window when there is no headset (NIL: another does).")
    (controllers t :documentation "A small box at each controller where it is.")
+   (hand-joints :some :documentation "Dots at a bare hand's joints: :SOME (the wrist, the knuckles, the tips), :ALL
+    (the 26), or NIL.")
+   (joint-dots (vector nil nil) :transient t :accessor %rig-joint-dots)
    (near 0.05) (far 1000.0)
    (head nil :transient t) (left-hand nil :transient t) (right-hand nil :transient t)
    (quieted '() :transient t :documentation "The listeners turned off while the headset is on.")
@@ -207,6 +311,33 @@
   (let* ((h (%hand hand)) (m (%rig-pose-matrix rig)) (q (quat-normalize (%pose-rotation h 7))))
     (make-ray (mat4-point m (%pose-position h 7)) (mat4-direction m (quat-rotate q (vec3 0 0 -1))))))
 
+(defparameter *some-hand-joints* '(1 3 5 7 10 12 15 17 20 22 25)
+  "The wrist, the knuckles and the tips: the joints a rig's HAND-JOINTS :SOME draws.")
+
+(defun %joint-dots (r i)
+  "Hand I's dots (a holder under the rig, at its origin, and a sphere for each joint drawn), made when first wanted."
+  (or (aref (%rig-joint-dots r) i)
+      (let* ((holder (make-game-object (if (= i 0) "Left Hand Joints" "Right Hand Joints") :parent (game-object-of r)
+                                                                                         :active nil))
+             (m (make-material :color '(0.86 0.78 0.72) :specular 0.2))
+             (joints (if (eq (xr-rig-hand-joints r) :all) (loop for k from 0 below 26 collect k) *some-hand-joints*)))
+        (setf (aref (%rig-joint-dots r) i)
+              (cons holder (loop for k in joints
+                                 collect (cons k (create-primitive :sphere :parent holder :collider nil :material m
+                                                                           :scale (if (member k '(5 10 15 20 25)) 0.014 0.018)))))))))
+
+(defun %update-hand-look (r i obj by-hand)
+  "Hand I drawn as a controller (the box) or, BY-HAND, as dots at its joints."
+  (let ((box (find-child obj "Controller")))
+    (when (and box (not (eq (not by-hand) (active-self box)))) (set-active box (not by-hand))))
+  (when (xr-rig-hand-joints r)
+    (if by-hand
+        (let ((dots (%joint-dots r i)) (j (aref (%xs-joints *xr-state*) i)))
+          (unless (active-self (car dots)) (set-active (car dots) t))
+          (dolist (d (cdr dots)) (setf (local-position (cdr d)) (%pose-position j (* 8 (car d))))))
+        (let ((dots (aref (%rig-joint-dots r) i)))
+          (when (and dots (active-self (car dots))) (set-active (car dots) nil))))))
+
 (defun %update-rig (r active)
   (let ((s *xr-state*) (head (xr-rig-head r)))
     (when active
@@ -219,7 +350,8 @@
                  (when on
                    (setf (local-position obj) (%pose-position h 0)
                          (local-rotation obj) (quat-normalize (%pose-rotation h 0))))
-                 (unless (eq on (active-self obj)) (set-active obj on)))))
+                 (unless (eq on (active-self obj)) (set-active obj on))
+                 (%update-hand-look r i obj (and on (aref (%xs-by-hand s) i))))))
     ;; the ear: the head's while the headset is on, whatever was before when it comes off
     (unless (eq active (xr-rig-was-active r))
       (setf (xr-rig-was-active r) active)
@@ -232,7 +364,8 @@
                (dolist (l (xr-rig-quieted r)) (unless (destroyed-p (game-object-of l)) (setf (enabled l) t)))
                (setf (xr-rig-quieted r) '())
                (when mine (setf (enabled mine) (xr-rig-flat-camera r)))
-               (dolist (obj (list (xr-rig-left-hand r) (xr-rig-right-hand r))) (set-active obj nil))))))))
+               (dolist (obj (list (xr-rig-left-hand r) (xr-rig-right-hand r))) (set-active obj nil))
+               (dotimes (i 2) (let ((dots (aref (%rig-joint-dots r) i))) (when dots (set-active (car dots) nil))))))))))
 
 (defun %rigs (scene)
   "SCENE's rigs on active objects -- looked for again only when a component or parent changes, not each frame."
@@ -281,6 +414,7 @@
    (head-position :initarg :head-position :initform (vec3 0 1.6 0) :accessor sim-xr-head-position)
    (head-rotation :initarg :head-rotation :initform (quat-identity) :accessor sim-xr-head-rotation)
    (hands :initform (vector (%xr-floats 20) (%xr-floats 20)) :reader %sim-hands)
+   (bare :initform (vector nil nil) :reader %sim-bare :documentation "Per hand: NIL, or (pinch fist) -- a bare hand.")
    (backends :initform (vector nil nil) :reader %sim-backends)
    (status :initarg :status :initform :draw :accessor sim-xr-status :documentation "What the next frame says.")
    (script :initarg :script :initform nil :accessor sim-xr-script
@@ -298,9 +432,16 @@
 (defun sim-xr-hand (dev i) (aref (%sim-hands dev) i))
 
 (defun sim-xr-set-hand (dev hand &key position rotation aim-rotation (trigger nil tp) (squeeze nil sp) stick buttons
-                                      (tracked t))
+                                      (tracked t) (bare nil bp) (pinch nil pp) (fist nil fp))
   "Put HAND (:LEFT or :RIGHT) at POSITION, turned ROTATION (its aim the same, or AIM-ROTATION), with TRIGGER, SQUEEZE
-   (0..1), STICK (a vec2), BUTTONS (a list of :PRIMARY :SECONDARY :STICK :MENU) held.  TRACKED NIL: it is gone."
+   (0..1), STICK (a vec2), BUTTONS (a list of :PRIMARY :SECONDARY :STICK :MENU) held.  TRACKED NIL: it is gone.
+   BARE T: no controller in it, the hand tracked as a hand -- its palm at POSITION, fingers ahead (-Z) and the back
+   up when not turned, PINCH and FIST 0..1; BARE NIL: a controller again."
+  (let ((i (%hand-index hand)))
+    (when bp (setf (aref (%sim-bare dev) i) (and bare (list 0.0 0.0))))
+    (let ((b (aref (%sim-bare dev) i)))
+      (when (and b pp) (setf (first b) (f pinch)))
+      (when (and b fp) (setf (second b) (f fist)))))
   (let ((h (sim-xr-hand dev (%hand-index hand))))
     (when position (replace h position) (replace h position :start1 7))
     (when rotation (replace h rotation :start1 3) (replace h rotation :start1 10))
@@ -309,8 +450,44 @@
     (when sp (setf (aref h 15) (f squeeze)))
     (when stick (setf (aref h 16) (vx stick) (aref h 17) (vy stick)))
     (setf (aref h 18) (f (loop for b in buttons sum (ash 1 (%button-bit b)))))
-    (setf (aref h 19) (if tracked 3.0 0.0))
+    (setf (aref h 19) (if (and tracked (not (aref (%sim-bare dev) (%hand-index hand)))) 3.0 0.0))
     h))
+
+(defparameter *sim-hand-skeleton*
+  ;; a right hand's joints, in its own space (metres): the palm at the origin, the fingers along -Z, the back +Y, the
+  ;; thumb toward -X.  A left hand's mirror it in X.  xrsim's (vessel host/xrsim) is the same.
+  #(( 0      0      0     ) ( 0      0      0.07 )
+    (-0.02  -0.01   0.045 ) (-0.04  -0.015  0.015) (-0.055 -0.02  -0.015) (-0.065 -0.022 -0.04 )
+    (-0.018  0      0.05  ) (-0.022  0     -0.035) (-0.024  0     -0.075) (-0.025  0     -0.1  ) (-0.026  0     -0.12 )
+    ( 0      0      0.05  ) (-0.002  0     -0.04 ) (-0.003  0     -0.085) (-0.003  0     -0.112) (-0.003  0     -0.135)
+    ( 0.017  0      0.05  ) ( 0.018  0     -0.035) ( 0.02   0     -0.075) ( 0.021  0     -0.1  ) ( 0.022  0     -0.12 )
+    ( 0.032  0      0.045 ) ( 0.035 -0.003 -0.025) ( 0.038 -0.004 -0.055) ( 0.04  -0.005 -0.075) ( 0.041 -0.005 -0.092)))
+
+(defun %sim-joint-offset (k pinch fist)
+  "Joint K of a right hand, PINCH and FIST bending the fingers: the thumb's and forefinger's ends meet at a pinch, the
+   other three fingers curl into the palm in a fist."
+  (let ((o (apply #'vec3 (aref *sim-hand-skeleton* k))))
+    (cond ((member k '(5 10)) (vlerp o (vec3 -0.05 -0.035 -0.07) pinch))
+          ((member k '(4 9)) (vlerp o (v* (v+ o (vec3 -0.05 -0.035 -0.07)) 0.5) pinch))
+          ((<= 13 k 25)
+           (case (mod (- k 11) 5)
+             (2 (vlerp o (vec3 (vx o) -0.02 -0.05) fist))
+             (3 (vlerp o (vec3 (vx o) -0.035 -0.03) fist))
+             (4 (vlerp o (vec3 (vx o) -0.04 0.0) fist))
+             (t o)))
+          (t o))))
+
+(defmethod xr-device-hand-joints ((d simulated-xr-device) i into)
+  (let ((b (aref (%sim-bare d) i)) (h (sim-xr-hand d i)))
+    (when b
+      (let ((p (%pose-position h 0)) (q (quat-normalize (%pose-rotation h 0))))
+        (dotimes (k 26 into)
+          (let* ((o (%sim-joint-offset k (first b) (second b)))
+                 (w (v+ p (quat-rotate q (vec3 (if (= i 0) (- (vx o)) (vx o)) (vy o) (vz o)))))
+                 (at (* 8 k)))
+            (replace into w :start1 at)
+            (replace into q :start1 (+ at 3))
+            (setf (aref into (+ at 7)) (if (member k '(5 10 15 20 25)) 0.008 0.01))))))))
 
 (defmethod initialize-instance :after ((d simulated-xr-device) &key)
   (dotimes (i 2)

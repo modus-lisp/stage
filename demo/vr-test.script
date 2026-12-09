@@ -10,4 +10,10 @@
 214 /user/hand/right/input/thumbstick 0 0
 230 /user/hand/right/input/a/click 1
 234 /user/hand/right/input/a/click 0
+240 /user/hand/left/bare 1
+250 /user/hand/left/pinch 1
+256 /user/hand/left/pinch 0
+262 /user/hand/left/fist 1
+270 /user/hand/left/fist 0
+280 /user/hand/left/bare 0
 300 exit

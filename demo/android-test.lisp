@@ -71,8 +71,10 @@
       (when (or (<= n 2) (zerop (mod n 10)))
         (flet ((hand (h)
                  (let ((o (stage:xr-hand-object h)))
-                   (list (stage:xr-tracked-p h) (and o (stage:active-p o))
-                         (and o (map 'list (lambda (x) (/ (round x 0.01) 100.0)) (stage:world-position o)))))))
+                   (list* (stage:xr-tracked-p h) (and o (stage:active-p o))
+                          (and o (map 'list (lambda (x) (/ (round x 0.01) 100.0)) (stage:world-position o)))
+                          (and (stage:xr-hand-tracking-p h)    ; a bare hand: its pinch and fist
+                               (list :hand (/ (round (stage:xr-pinch h) 0.01) 100.0) (/ (round (stage:xr-fist h) 0.01) 100.0)))))))
           (format t "~&== xr frame ~D: ~(~S~) head ~S left ~S right ~S~%" n (stage:xr-status)
                   (map 'list (lambda (x) (/ (round x 0.01) 100.0)) (stage:world-position (stage:xr-head)))
                   (hand :left) (hand :right))

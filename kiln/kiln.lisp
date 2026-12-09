@@ -756,6 +756,10 @@ void line_fragment() { frag = color; }
 (defmethod xr-device-eye-count ((d kiln-xr-device)) (%xr #:xr-eye-count))
 (defmethod xr-device-eye ((d kiln-xr-device) i into) (%xr #:xr-eye i into))
 (defmethod xr-device-hand ((d kiln-xr-device) i into) (%xr #:xr-hand i into))
+(defmethod xr-device-hand-joints ((d kiln-xr-device) i into)
+  ;; a vessel from before hand tracking has no XR-HAND-JOINTS: no bare hands
+  (let ((f (find-symbol "XR-HAND-JOINTS" '#:kiln-xr)))
+    (and f (fboundp f) (funcall f i into))))
 (defmethod xr-device-eye-backend ((d kiln-xr-device) i)
   (let ((v (%xr #:xr-eye-view i)) (b (%xr-backend d)))
     (when v (setf (%view b) v) b)))

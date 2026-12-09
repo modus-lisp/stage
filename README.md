@@ -98,6 +98,11 @@ headset when there is one, and in the window otherwise (`STAGE_VR=0` keeps the w
 - the grip picks a ball up, the hand at it or aiming at it from up to 4 m; let go and it flies;
 - the left hand points a beam: its trigger makes the ball it rests on hop.
 
+Put a controller down and, where the headset tracks hands (a Quest; SteamVR with an Index), the bare hand stands in
+for it: a fist is the grip (it picks things up), a pinch is the trigger (it presses what the beam rests on), and the
+beam comes from the shoulder through the hand. The rig draws dots at the hand's joints; `xr-hand-joint-position`,
+`xr-pinch` and `xr-fist` read them.
+
 A game adds the rig where the play area's floor should be:
 
 ```lisp
