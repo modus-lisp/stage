@@ -105,16 +105,23 @@
   (load (workspace-file "stage/demo/android-test.lisp")))
 ;; an asset stage-prof (android-apk.sh prof) says N: modus's tools/prof samples the game's own thread (:THREAD T, a
 ;; timer on its CPU clock) from frame 60 for N frames, every millisecond the kernel allows, into prof.samples and
-;; prof.samples.jitmap beside this file.  Read them with modus's tools/prof/prof.py and the image (or its symbol map).
-(let ((n (let ((a (asset-text "stage-prof"))) (and a (parse-integer a :junk-allowed t)))))
+;; prof.samples.jitmap beside this file.  "N wall" (STAGE_PROF_WALL=1) samples it in real time instead, waits included:
+;; where a frame's time goes, the GPU's and the compositor's waits too.  Read them with modus's tools/prof/prof.py and
+;; the image (or its symbol map).
+(let* ((a (asset-text "stage-prof"))
+       (n (and a (parse-integer a :junk-allowed t)))
+       (wall (and a (search "wall" a) t)))
   (when n
     (load (workspace-file "modus/tools/prof/prof.lisp"))
     (let ((k 0) (path (workspace-file "prof.samples")))
       (flet ((hook (scene)
                (declare (ignore scene))
                (incf k)
-               (cond ((= k 60) (funcall (find-symbol "PROF-START" "MODUS-INT") path :thread t :usec 1000)
-                               (format t "~&stage: profiling ~d frames into ~a~%" n path) (finish-output))
+               (cond ((= k 60) (if wall
+                                   (funcall (find-symbol "PROF-START" "MODUS-INT") path :thread t :usec 1000 :wall t)
+                                   (funcall (find-symbol "PROF-START" "MODUS-INT") path :thread t :usec 1000))
+                               (format t "~&stage: profiling ~d frames~:[~; (wall clock)~] into ~a~%" n wall path)
+                               (finish-output))
                      ((= k (+ 60 n)) (funcall (find-symbol "PROF-STOP" "MODUS-INT"))
                                      (format t "~&stage: profile written: ~a~%" path) (finish-output)))))
         (setf stage:*late-frame-hooks* (append stage:*late-frame-hooks* (list #'hook)))))))

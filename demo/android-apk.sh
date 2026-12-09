@@ -5,14 +5,14 @@
 # stage is in (VESSEL_WORKSPACE, else the directory above stage).  IMAGE is modus's Linux AArch64 CLI.  "test" adds the
 # asset stage-test (demo/android-test.lisp checks the running game: "== " lines in logcat); "gpu-check" draws
 # demo/gpu-check.lisp's scene instead of the playground, "storybook" demo/storybook.lisp's (every part of stage, a
-# station each).  "prof" profiles the game's thread for STAGE_PROF_FRAMES frames
-# (default 300) with modus's tools/prof: prof.samples in the app's files dir.  "vr" makes a headset's app (a Quest's:
-# OpenXR, the playground's XR rig); "xrsim" with it packs vessel's xrsim as the runtime, a headset with no hardware for
-# an emulator, played by demo/vr-test.script, its frames dumped as xr-NNN.ppm in the app's data dir.  "emissary" packs
-# emissary (and cl-nostr, its crypto and Quicklisp's bordeaux-threads) and runs one in the app: requests from its
-# principals, as NIP-17 DMs on the relay STAGE_EMISSARY_RELAY, are evaluated in the running game between frames
-# (emissary:local-eval).  EMISSARY_DIR holds its emissary.key and allow.txt (the principals); they are packed into the
-# APK, so this is for a development build.  KILN_QL: Quicklisp's software dir (default ~/quicklisp/...).
+# station each).  "prof" profiles the game's thread for STAGE_PROF_FRAMES frames (default 300; STAGE_PROF_WALL=1 in real
+# time, waits included) with modus's tools/prof: prof.samples in the app's files dir.  "vr" makes a headset's app (a
+# Quest's: OpenXR, the playground's XR rig); "xrsim" with it packs vessel's xrsim as the runtime, a headset with no
+# hardware for an emulator, played by demo/vr-test.script, its frames dumped as xr-NNN.ppm in the app's data
+# dir.  "emissary" packs emissary (and cl-nostr, its crypto and Quicklisp's bordeaux-threads) and runs one in the app:
+# requests from its principals, as NIP-17 DMs on the relay STAGE_EMISSARY_RELAY, are evaluated in the running game
+# between frames (emissary:local-eval).  EMISSARY_DIR holds its emissary.key and allow.txt (the principals); they are
+# packed into the APK, so this is for a development build.  KILN_QL: Quicklisp's software dir (default ~/quicklisp/...).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 STAGE=$(cd "$HERE/.." && pwd)
@@ -35,7 +35,7 @@ for opt in "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; do
     test) echo test > "$A/stage-test" ;;
     gpu-check) echo gpu-check > "$A/stage-scene" ;;
     storybook) echo storybook > "$A/stage-scene" ;;
-    prof) echo "${STAGE_PROF_FRAMES:-300}" > "$A/stage-prof"
+    prof) echo "${STAGE_PROF_FRAMES:-300}${STAGE_PROF_WALL:+ wall}" > "$A/stage-prof"
           mkdir -p "$A/modus/tools/prof"; cp "$WS/modus/tools/prof/prof.lisp" "$A/modus/tools/prof/" ;;
     vr) echo vr > "$A/stage-vr"; export MODUS_ANDROID_VR=1 ;;
     xrsim) sh "$WS/vessel/host/xrsim/build.sh" android >&2
