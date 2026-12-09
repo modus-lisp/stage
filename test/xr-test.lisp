@@ -345,3 +345,32 @@
       (check (> (nth 22 ys) (nth 28 ys)) "falling again")
       (check (= calls 1) "the recentre hook, once")
       (check (= (xr-recenters) 1)))))
+
+(deftest xr-unfocused-hands-do-nothing
+  ;; the system's menu comes up (frames 3-5) while the left stick aims a teleport and the right grip holds a cup; the
+  ;; runtime reads the controllers as let go.  No teleport, the cup still held; focus back with the grip open: let go
+  (let* ((scene (hands-scene)) (*scene* scene) (rig (make-game-object "Rig"))
+         (dev (make-simulated-xr-device :width 8 :height 8))
+         (cup (create-primitive :cube :position (vec3 0.2 1.1 -0.35) :scale 0.1 :material (unlit 1 1 1)))
+         (seen '()))
+    (add-component rig 'xr-rig)
+    (add-component rig 'xr-locomotion :move :teleport)
+    (add-component cup 'rigidbody :mass 0.3)
+    (add-component cup 'xr-grabbable)
+    (setf (sim-xr-script dev)
+          (lambda (d frame)
+            (case frame
+              (1 (sim-xr-set-hand d :right :position (vec3 0.2 1.1 -0.3) :squeeze 1.0)
+                 (sim-xr-set-hand d :left :position (vec3 -0.2 1.2 -0.3) :stick (vec2 0 1)
+                                          :rotation (look-quat (vnormalize (vec3 0 0.3 -1)))))
+              (3 (setf (sim-xr-focused d) nil)
+                 (sim-xr-set-hand d :right :squeeze 0.0)
+                 (sim-xr-set-hand d :left :stick (vec2 0 0)))
+              (6 (setf (sim-xr-focused d) t)))))
+    (run-xr scene dev 8 :on-frame (lambda (s) (declare (ignore s))
+                                    (push (list (world-position (xr-head)) (xr-held :right)) seen)))
+    (setf seen (reverse seen))
+    (check (second (nth 2 seen)) "held before the menu")
+    (check-near (first (nth 7 seen)) (first (nth 2 seen)) 1e-4)
+    (check (second (nth 5 seen)) "still held under the menu")
+    (check (null (second (nth 6 seen))) "focus back, the grip open: let go")))

@@ -4,6 +4,9 @@
 40 /user/hand/right/input/trigger/value 1
 44 /user/hand/right/input/trigger/value 0
 70 /user/hand/left/input/thumbstick 0 1
+90 /session/focus 0
+120 /session/focus 1
+150 /session/recenter
 160 /user/hand/left/input/thumbstick 0 0
 170 /user/head 0 1.6 0 -40 -10
 210 /user/hand/right/input/thumbstick 0.9 0

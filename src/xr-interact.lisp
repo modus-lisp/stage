@@ -273,7 +273,7 @@
           (%pointer-show p (and on ray) (if hit (raycast-hit-distance hit) (xr-pointer-max-distance p)) hit))))))
 
 (defun %update-pointers (scene)
-  (let ((rig (%xr-rig scene)) (active (xr-active-p)))
+  (let ((rig (%xr-rig scene)) (active (xr-focused-p)))
     (dolist (p (%all-of-type 'xr-pointer scene))
       (when (%live-p p) (%update-pointer p (and active rig))))))
 
@@ -384,7 +384,8 @@
 
 (defmethod update ((l xr-locomotion))
   (let ((rig (%loco-rig-of l)) (root (game-object-of l)) (dt (delta-time)))
-    (unless (and rig (xr-active-p))
+    ;; unfocused (the system's menu up), the sticks are the menu's: an aimed teleport is let go of, not taken
+    (unless (and rig (xr-focused-p))
       (setf (%loco-aiming l) nil (xr-locomotion-teleport-target l) nil)
       (%hide-teleport l)
       (return-from update nil))
@@ -434,9 +435,11 @@
 ;;; ---- the frame ---------------------------------------------------------------------------------------------------
 
 (defun %xr-interact (scene)
-  (if (xr-active-p)
-      (%update-grabs scene)
-      (dolist (hand '(:left :right)) (when (aref *xr-held* (%hand-index hand)) (xr-release hand :throw nil))))
+  ;; unfocused, the buttons are the menu's: what is held stays held, a press is let go of without a click
+  (cond ((xr-focused-p) (%update-grabs scene))
+        ((xr-active-p))
+        (t
+         (dolist (hand '(:left :right)) (when (aref *xr-held* (%hand-index hand)) (xr-release hand :throw nil)))))
   (%update-pointers scene))
 
 (pushnew '%xr-interact *xr-rig-hooks*)
