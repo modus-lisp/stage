@@ -53,8 +53,8 @@
                (:module "kiln" :components ((:file "kiln")))
                (:module "test-kiln" :pathname "test" :components ((:file "kiln-test")))
                ;; the playground, played headless: every part together
-               (:module "demo" :serial t :components ((:file "playground") (:file "gpu-check")))
-               (:module "test-demo" :pathname "test" :components ((:file "demo-test"))))
+               (:module "demo" :serial t :components ((:file "playground") (:file "gpu-check") (:file "storybook")))
+               (:module "test-demo" :pathname "test" :components ((:file "demo-test") (:file "storybook-test"))))
   :perform (test-op (o c) (uiop:symbol-call '#:stage-test '#:run-all)))
 
 (defsystem "stage/kiln"
@@ -65,4 +65,4 @@
 (defsystem "stage/demo"
   :description "stage's playground: a physics playground walked through in the first person (demo/playground.lisp)."
   :depends-on ("stage")
-  :components ((:module "demo" :serial t :components ((:file "playground") (:file "gpu-check")))))
+  :components ((:module "demo" :serial t :components ((:file "playground") (:file "gpu-check") (:file "storybook")))))

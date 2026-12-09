@@ -70,7 +70,8 @@
              "stage/src/mesh" "stage/src/render" "stage/src/raster" "stage/src/input" "stage/src/audio"
              "stage/src/anim" "stage/src/particles" "stage/src/physics" "stage/src/obj" "stage/src/gltf"
              "stage/src/xr" "stage/src/xr-interact" "stage/src/font-data" "stage/src/text" "stage/src/app"
-             "stage/kiln/kiln" "stage/demo/playground" "stage/demo/gpu-check"))
+             "stage/kiln/kiln" "stage/demo/playground" "stage/demo/gpu-check"
+             "stage/demo/storybook"))
   (load (workspace-file (concatenate 'string f ".lisp"))))
 
 ;; an asset stage-emissary (android-apk.sh emissary): the relay an emissary listens on.  Its principals' requests are
@@ -123,5 +124,7 @@
 ;; frame hooks: run them after each frame instead
 (when (equal (asset-text "stage-vr") "vr")
   (setf stage:*on-frame* (lambda (scene) (declare (ignore scene)) (vessel-android::run-frame-hooks))))
-(stage-demo:main :touch t :scene (if (equal (asset-text "stage-scene") "gpu-check") :gpu-check :playground)
+(stage-demo:main :touch t :scene (let ((s (asset-text "stage-scene")))
+                                   (cond ((equal s "gpu-check") :gpu-check) ((equal s "storybook") :storybook)
+                                         (t :playground)))
                  :vr (equal (asset-text "stage-vr") "vr"))

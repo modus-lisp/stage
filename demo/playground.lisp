@@ -282,12 +282,22 @@
 
 (defun main (&key touch (scene :playground) vr)
   "The playground in kiln's window (stage/kiln loaded): until the window closes.  TOUCH: thumbs on the glass.
-   SCENE :GPU-CHECK draws demo/gpu-check.lisp's scene instead.  VR: in a headset, when there is one (kiln-xr)."
+   SCENE :GPU-CHECK draws demo/gpu-check.lisp's scene instead, :STORYBOOK demo/storybook.lisp's.  VR: in a headset, when there is one (kiln-xr)."
   (uiop:symbol-call (quote #:stage-kiln) (quote #:start-kiln))
-  (if (and vr (funcall (find-symbol "START-KILN-XR" '#:stage-kiln) :name "stage playground"))
-      (format t "~&stage-demo: in the headset -- left stick walks, right stick turns, A jumps, trigger throws~%")
-      (format t (if touch
-                    "~&stage-demo: the left thumb walks, the right one looks; tap right to throw, left to jump~%"
-                    "~&stage-demo: click to hold the pointer, WASD to walk, Space to jump, click to throw~%")))
+  (let ((in-headset (and vr (funcall (find-symbol "START-KILN-XR" '#:stage-kiln)
+                                     :name (if (eq scene :storybook) "stage storybook" "stage playground")))))
+    (format t (cond ((eq scene :storybook)
+                     (cond (in-headset "~&stage-demo: the storybook -- a trigger points and presses, the grip takes, ~
+                                        the left stick teleports, the right turns~%")
+                           (touch "~&stage-demo: the storybook -- the left thumb walks, the right looks, tap a button; ~
+                                   the top corners go to the last or next station~%")
+                           (t "~&stage-demo: the storybook -- WASD walk, click to hold the pointer, 1-9 0 Y-P V go to a ~
+                               station, E presses, F shows the numbers~%")))
+                    (in-headset "~&stage-demo: in the headset -- left stick walks, right stick turns, A jumps, trigger throws~%")
+                    (touch "~&stage-demo: the left thumb walks, the right one looks; tap right to throw, left to jump~%")
+                    (t "~&stage-demo: click to hold the pointer, WASD to walk, Space to jump, click to throw~%"))))
   (finish-output)
-  (run-scene (if (eq scene :gpu-check) (gpu-check-scene) (make-playground :touch touch))))
+  (run-scene (case scene
+               (:gpu-check (gpu-check-scene))
+               (:storybook (funcall 'make-storybook :touch touch :vr vr))
+               (t (make-playground :touch touch)))))

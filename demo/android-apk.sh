@@ -1,9 +1,11 @@
 #!/bin/sh
-# android-apk.sh IMAGE OUT.apk [test] [gpu-check] [prof] [vr] [xrsim] [emissary] -- stage's playground as an Android app
+# android-apk.sh IMAGE OUT.apk [test] [gpu-check|storybook] [prof] [vr] [xrsim] [emissary] -- stage's playground as an
+# Android app
 # (demo/android.lisp): vessel's host/android/build-apk.sh with the files it loads packed as assets, from the workspace
 # stage is in (VESSEL_WORKSPACE, else the directory above stage).  IMAGE is modus's Linux AArch64 CLI.  "test" adds the
 # asset stage-test (demo/android-test.lisp checks the running game: "== " lines in logcat); "gpu-check" draws
-# demo/gpu-check.lisp's scene instead of the playground.  "prof" profiles the game's thread for STAGE_PROF_FRAMES frames
+# demo/gpu-check.lisp's scene instead of the playground, "storybook" demo/storybook.lisp's (every part of stage, a
+# station each).  "prof" profiles the game's thread for STAGE_PROF_FRAMES frames
 # (default 300) with modus's tools/prof: prof.samples in the app's files dir.  "vr" makes a headset's app (a Quest's:
 # OpenXR, the playground's XR rig); "xrsim" with it packs vessel's xrsim as the runtime, a headset with no hardware for
 # an emulator, played by demo/vr-test.script, its frames dumped as xr-NNN.ppm in the app's data dir.  "emissary" packs
@@ -25,12 +27,14 @@ cp "$WS/modus/net/term.lisp" "$A/modus/net/"
 cp "$WS/json-simple/src/"*.lisp "$A/json-simple/src/"
 cp "$STAGE/src/"*.lisp "$STAGE/src/LICENSE-Liberation.txt" "$A/stage/src/"
 cp "$STAGE/kiln/kiln.lisp" "$A/stage/kiln/"
-cp "$STAGE/demo/playground.lisp" "$STAGE/demo/gpu-check.lisp" "$STAGE/demo/android-test.lisp" "$A/stage/demo/"
+cp "$STAGE/demo/playground.lisp" "$STAGE/demo/gpu-check.lisp" "$STAGE/demo/storybook.lisp" "$STAGE/demo/android-test.lisp" \
+   "$A/stage/demo/"
 for opt in "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; do
   case $opt in
     "") ;;
     test) echo test > "$A/stage-test" ;;
     gpu-check) echo gpu-check > "$A/stage-scene" ;;
+    storybook) echo storybook > "$A/stage-scene" ;;
     prof) echo "${STAGE_PROF_FRAMES:-300}" > "$A/stage-prof"
           mkdir -p "$A/modus/tools/prof"; cp "$WS/modus/tools/prof/prof.lisp" "$A/modus/tools/prof/" ;;
     vr) echo vr > "$A/stage-vr"; export MODUS_ANDROID_VR=1 ;;
@@ -54,7 +58,7 @@ for opt in "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; do
       mkdir -p "$A/emissary-config"
       cp "$EMISSARY_DIR/emissary.key" "$EMISSARY_DIR/allow.txt" "$A/emissary-config/"
       echo "$STAGE_EMISSARY_RELAY" > "$A/stage-emissary" ;;
-    *) echo "android-apk.sh: test, gpu-check, prof, vr, xrsim, emissary, or nothing" >&2; exit 2 ;;
+    *) echo "android-apk.sh: test, gpu-check, storybook, prof, vr, xrsim, emissary, or nothing" >&2; exit 2 ;;
   esac
 done
 MODUS_ANDROID_ASSETS=$A sh "$WS/vessel/host/android/build-apk.sh" "$1" "$2" "$STAGE/demo/android.lisp"

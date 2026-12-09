@@ -5,7 +5,8 @@
 ;;;; The Mac's world is demo/kiln-world.lisp; this is its Windows counterpart, as vessel's hello3d-windows.lisp is
 ;;;; hello3d's: vessel's win-host.lisp answers what modus's Swift and Objective-C host answers there, and Direct3D 11
 ;;;; draws (stage/kiln's HLSL).  VESSEL_WORKSPACE names the workspace; else it is the directory above stage.
-;;;; STAGE_SCENE=gpu-check draws demo/gpu-check.lisp's scene instead of the playground.
+;;;; STAGE_SCENE=gpu-check draws demo/gpu-check.lisp's scene instead of the playground, STAGE_SCENE=storybook
+;;;; demo/storybook.lisp's.
 ;;;;
 ;;;; A HEADSET: when an OpenXR runtime has one (SteamVR -- a Quest over Steam Link --, Meta's runtime over Link or Air
 ;;;; Link, Virtual Desktop), the playground is played in it; the Khronos loader, openxr_loader.dll, beside modus.exe
@@ -45,6 +46,7 @@
 (asdf:load-system "stage/kiln")
 (load (workspace-file "stage/demo/playground.lisp"))
 (load (workspace-file "stage/demo/gpu-check.lisp"))
+(load (workspace-file "stage/demo/storybook.lisp"))
 
 ;; THE GENERATIONAL COLLECTOR, as hello3d-windows.lisp turns it on: everything loaded becomes an old space, so a
 ;; frame's collection copies only what the frames since made.  VESSEL_GC=plain keeps the plain collector.
@@ -55,5 +57,6 @@
 (let ((n (ignore-errors (parse-integer (modus-int::%cli-getenv "STAGE_FRAMES")))) (frame 0))
   (when n (setf stage:*on-frame* (lambda (scene) (declare (ignore scene)) (when (>= (incf frame) n) (stage:quit-scene))))))
 
-(stage-demo:main :scene (if (equal (modus-int::%cli-getenv "STAGE_SCENE") "gpu-check") :gpu-check :playground)
+(stage-demo:main :scene (let ((s (modus-int::%cli-getenv "STAGE_SCENE")))
+                          (cond ((equal s "gpu-check") :gpu-check) ((equal s "storybook") :storybook) (t :playground)))
                  :vr (not (equal (modus-int::%cli-getenv "STAGE_VR") "0")))

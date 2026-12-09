@@ -58,6 +58,23 @@ camera. The tests play it headless, and the suite fails if any of it stops worki
 bin/stage render playground --frames 120          # playground.ppm, two seconds in
 ```
 
+## The storybook
+
+`demo/storybook.lisp` shows every part of stage a station at a time, round a hub whose board lists them: objects and
+transforms, materials, lights, physics, triggers and raycasts, the character controller, animation, particles,
+routines, prefabs, sound, assets (OBJ and glTF), cameras, input, text, and a headset's hands. Each station's sign says
+what it shows and how; its buttons do things. One scene for a window, glass and a headset:
+
+- window: W A S D walk, the mouse looks (a click holds the pointer, Esc lets go); 1-9, 0, Y-P and V go to a station,
+  Tab the next, H the hub; E presses the button in the middle of the view (or click one while the pointer is free);
+  F shows the frame's numbers.
+- glass: the left thumb walks, the right looks; tap a button to press it; tap a top corner for the last or next station.
+- headset: either trigger points and presses; the grip takes things; the left stick aims a teleport, the right turns;
+  the frame's numbers are on the left wrist.
+
+`(stage-demo:main :scene :storybook)` runs it on kiln; `STAGE_SCENE=storybook` on Windows; `storybook` after the APK's
+name in `android-apk.sh` (with `vr` for a Quest). The tests play it headless, every button pressed.
+
 ### On a screen
 
 You run these by hand: they need a window and a GPU, so they are not part of `bin/test`.
