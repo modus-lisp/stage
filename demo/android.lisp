@@ -8,7 +8,9 @@
 ;;;; has them; they are loaded in stage.asd's order.  The thumbs walk and look; tap to throw.  An asset stage-scene
 ;;;; saying gpu-check draws demo/gpu-check.lisp's scene; an asset stage-test loads demo/android-test.lisp, which
 ;;;; checks the running game from the inside ("== " lines in logcat).  An asset stage-vr (android-apk.sh vr) puts it in
-;;;; a headset when the app has one: a Quest's OpenXR runtime, or xrsim's (android-apk.sh vr xrsim).
+;;;; a headset when the app has one: a Quest's OpenXR runtime, or xrsim's (android-apk.sh vr xrsim).  An asset
+;;;; stage-emissary (android-apk.sh emissary) names a relay: an emissary there evaluates its principals' requests in the
+;;;; running game, between frames.
 
 (defvar *workspace* (namestring (make-pathname :name nil :type nil :defaults *load-truename*)))
 (defun workspace-file (rel) (concatenate 'string *workspace* rel))
@@ -55,6 +57,8 @@
 (dolist (f '("android-jni" "android-host" "android-ui-widgets" "qr" "android-ui-app" "android-services"))
   (load (workspace-file (concatenate 'string "vessel/src/" f ".lisp"))))
 (vessel-android:open-host)
+;; a headset's app has no Android views, and their panel window would take the controllers' focus (close-panel says how)
+(when (equal (asset-text "stage-vr") "vr") (vessel-android:close-panel))
 (load (workspace-file "vessel/src/ios-swift.lisp"))
 (vessel-android:install-bridge)
 (dolist (f '("mac-window" "gpu" "gamepad" "sound" "xr"))
@@ -68,9 +72,40 @@
              "stage/src/xr" "stage/src/app" "stage/kiln/kiln" "stage/demo/playground" "stage/demo/gpu-check"))
   (load (workspace-file (concatenate 'string f ".lisp"))))
 
+;; an asset stage-emissary (android-apk.sh emissary): the relay an emissary listens on.  Its principals' requests are
+;; evaluated here, on the thread that draws, as a frame hook steps it -- so a form may touch the scene.  Loaded with
+;; ASDF from the assets (about a minute on a Quest 2); if any of it fails, the game runs without it.
+(defvar *emissary* nil)
+(let ((relay (asset-text "stage-emissary")))
+  (when relay
+    (handler-case
+        (progn
+          (require :asdf)
+          ;; each packed system's directory, as emissary's test/deps.lisp registers them (modus's ASDF has the
+          ;; central registry, not the source-registry DSL)
+          (dolist (dir (append (directory (workspace-file "*/")) (directory (workspace-file "ql/*/"))))
+            (when (directory (merge-pathnames "*.asd" dir))
+              (push dir asdf:*central-registry*)))
+          (asdf:load-system "emissary")
+          (setf *emissary* (funcall (find-symbol "MAKE-EMISSARY" "EMISSARY")
+                                    :dir (workspace-file "emissary-config/") :relays (list relay)
+                                    :handler (find-symbol "LOCAL-EVAL" "EMISSARY")))
+          (funcall (find-symbol "EMISSARY-START" "EMISSARY") *emissary*)
+          (funcall (find-symbol "EMISSARY-ANNOUNCE" "EMISSARY") *emissary*
+                   (format nil "stage is up: ~a, eval in the running game"
+                           (funcall (find-symbol "EMISSARY-NPUB" "EMISSARY") *emissary*)))
+          (let ((step (find-symbol "EMISSARY-STEP" "EMISSARY")))
+            (push (lambda () (funcall step *emissary* 0)) *kiln-frame-hooks*)))
+      (error (e) (format t "~&stage: no emissary: ~a~%" e)))
+    (finish-output)))
+
 (when (asset-text "stage-test")
   (load (workspace-file "stage/demo/android-test.lisp")))
 (format t "~&stage: starting~%")
 (finish-output)
+;; a headset paces the loop by its own frames and never waits on the screen's refresh (1008), which is what runs the
+;; frame hooks: run them after each frame instead
+(when (equal (asset-text "stage-vr") "vr")
+  (setf stage:*on-frame* (lambda (scene) (declare (ignore scene)) (vessel-android::run-frame-hooks))))
 (stage-demo:main :touch t :scene (if (equal (asset-text "stage-scene") "gpu-check") :gpu-check :playground)
                  :vr (equal (asset-text "stage-vr") "vr"))
