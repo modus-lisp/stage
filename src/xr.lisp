@@ -34,7 +34,8 @@
 
 (defexport *xr* xr-device xr-device-frame xr-device-eye-count xr-device-eye xr-device-hand xr-device-eye-backend
   xr-device-frame-end xr-device-haptic xr-device-stop xr-device-name stop-xr
-  xr-active-p xr-status xr-rig xr-rig-head xr-rig-left-hand xr-rig-right-hand xr-rig-flat-camera xr-rig-controllers
+  xr-active-p xr-status xr-focused-p xr-session-state xr-recenters *xr-pause-unfocused* *xr-recenter-hooks*
+  xr-device-session sim-xr-focused sim-xr-recenter xr-rig xr-rig-head xr-rig-left-hand xr-rig-right-hand xr-rig-flat-camera xr-rig-controllers
   xr-head xr-hand-object xr-eye-count xr-eye-pose xr-eye-fov
   xr-trigger xr-squeeze xr-stick xr-button-held xr-button-down xr-button-up xr-tracked-p
   xr-hand-position xr-hand-rotation xr-aim-ray xr-haptic *xr-gamepad*
@@ -62,6 +63,11 @@
    *XR-HAND-JOINTS*' order, each position x y z, orientation x y z w, radius), INTO; NIL when not.")
   (:method ((d xr-device) i into) (declare (ignore i into)) nil))
 (defgeneric xr-device-haptic (device i amplitude seconds) (:method ((d xr-device) i a s) (declare (ignore i a s)) nil))
+(defgeneric xr-device-session (device)
+  (:documentation "The session: (values STATE RECENTERS) -- STATE :FOCUSED (the app has the controllers), :VISIBLE
+   (shown, but the system's menu or the Guardian has them) ...; RECENTERS how many times the space has moved under the
+   app (the user recentred).")
+  (:method ((d xr-device)) (values :focused 0)))
 (defgeneric xr-device-stop (device) (:method ((d xr-device)) nil))
 (defgeneric xr-device-name (device) (:method ((d xr-device)) (string-downcase (class-name (class-of d)))))
 
@@ -76,18 +82,54 @@
   (have-joints (vector nil nil))
   (by-hand (vector nil nil))                   ; T: the hand's 20 floats were made from its joints
   (bits (vector 0 0))
-  (old-bits (vector 0 0)))
+  (old-bits (vector 0 0))
+  (session :focused)
+  (recenters 0)
+  (device nil)                                 ; whose session this is: another device starts its count afresh
+  (paused nil))                                ; the time scale kept while the menu had the headset, or NIL
+
+(defvar *xr-pause-unfocused* t
+  "Whether the scene stands still (TIME-SCALE 0) while the headset is on but not FOCUSED: the system's menu is up, or
+   the Guardian.  The headset still shows it; the controllers are the menu's.")
+
+(defvar *xr-recenter-hooks* '()
+  "Functions of no arguments called the frame after the user recentred the headset (the space moved under the app).")
 
 (defvar *xr-state* (make-xr-state))
 
 (defun stop-xr ()
   "Let the headset go; RUN-SCENE goes on in the window."
-  (when *xr* (xr-device-stop *xr*) (setf *xr* nil (%xs-status *xr-state*) :idle))
+  (when *xr*
+    (xr-device-stop *xr*)
+    (let ((s *xr-state*))
+      (when (and (%xs-paused s) *scene*) (setf (time-scale) (%xs-paused s)))
+      (setf *xr* nil (%xs-status s) :idle (%xs-paused s) nil (%xs-session s) :focused)))
   nil)
 
 (defun xr-status () (if *xr* (%xs-status *xr-state*) :idle))
 (defun xr-active-p () "Whether a headset is showing the scene (or will be, when back on a head)."
   (and *xr* (member (%xs-status *xr-state*) '(:draw :skip)) t))
+(defun xr-session-state () "The headset's session: :FOCUSED, :VISIBLE, ...; :IDLE with none."
+  (if (xr-active-p) (%xs-session *xr-state*) :idle))
+(defun xr-focused-p () "Whether the headset is showing the scene and the app has its controllers (no system menu up)."
+  (and (xr-active-p) (eq (%xs-session *xr-state*) :focused)))
+(defun xr-recenters () "How many times the user has recentred the headset in this session." (%xs-recenters *xr-state*))
+
+(defun %xr-session-changes (s)
+  "The session's state and recentres read: the scene paused while unfocused, the recentre hooks called."
+  (multiple-value-bind (state recenters) (xr-device-session *xr*)
+    (let ((state (or state :focused)) (recenters (or recenters 0)))
+      (unless (eq (%xs-device s) *xr*)
+        (setf (%xs-device s) *xr* (%xs-recenters s) recenters))
+      (setf (%xs-session s) state)
+      (cond ((and (not (eq state :focused)) *xr-pause-unfocused* (not (%xs-paused s)) *scene*)
+             (setf (%xs-paused s) (time-scale) (time-scale) 0))
+            ((and (eq state :focused) (%xs-paused s))
+             (when *scene* (setf (time-scale) (%xs-paused s)))
+             (setf (%xs-paused s) nil)))
+      (when (> recenters (%xs-recenters s))
+        (setf (%xs-recenters s) recenters)
+        (dolist (h *xr-recenter-hooks*) (funcall h))))))
 
 (defun %hand-index (hand)
   (ecase hand ((:left 0) 0) ((:right 1) 1)))
@@ -103,6 +145,7 @@
     (setf (%xs-status s) status)
     (dotimes (i 2) (setf (aref (%xs-old-bits s) i) (aref (%xs-bits s) i)))
     (when (member status '(:draw :skip))
+      (%xr-session-changes s)
       (dotimes (i (min 2 (xr-device-eye-count *xr*))) (xr-device-eye *xr* i (aref (%xs-eyes s) i)))
       (dotimes (i 2)
         (let ((h (aref (%xs-hands s) i)) (j (aref (%xs-joints s) i)))
@@ -421,7 +464,14 @@
            :documentation "A function of (device frame-number) called as each frame begins: move the head, the hands.")
    (frames :initform 0 :accessor sim-xr-frames)
    (haptics :initform '() :accessor sim-xr-haptics :documentation "(hand amplitude seconds), latest first.")
-   (stopped :initform nil :accessor %sim-stopped)))
+   (stopped :initform nil :accessor %sim-stopped)
+   (focused :initform t :accessor sim-xr-focused :documentation "NIL: the system's menu is up (the session VISIBLE).")
+   (recenters :initform 0 :accessor %sim-recenters)))
+
+(defun sim-xr-recenter (d) "The user recentres D." (incf (%sim-recenters d)))
+
+(defmethod xr-device-session ((d simulated-xr-device))
+  (values (if (sim-xr-focused d) :focused :visible) (%sim-recenters d)))
 
 (defun make-simulated-xr-device (&rest keys &key width height fov ipd head-position head-rotation status script)
   "A headset that is not there: each eye WIDTH x HEIGHT, drawn by the rasterizer (SIM-XR-BACKEND), its head where

@@ -733,7 +733,8 @@ without a backing. It draws again only when its text changes -- the clock below 
 
 (defun %hands-report ()
   (if (xr-active-p)
-      (format nil "~A~%~A" (%hand-report :left) (%hand-report :right))
+      (format nil "~A~%~A~%session ~(~A~), recentred ~D" (%hand-report :left) (%hand-report :right)
+              (xr-session-state) (xr-recenters))
       "Put on a headset to use this station."))
 
 (defstation st-vr "In a headset"

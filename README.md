@@ -107,6 +107,11 @@ stage plays in VR through OpenXR (vessel's kiln-xr), so one build reaches:
 - a Quest's own runtime, as a standalone app (OpenGL ES): `sh stage/demo/android-apk.sh IMAGE stage-vr.apk vr`
   makes the APK, with the Khronos loader and a Quest manifest. Sideload it with `adb install`.
 
+While the headset is on but its system menu (or the Guardian) has the controllers, the session is `:visible`, not
+`:focused` (`xr-session-state`, `xr-focused-p`), and the scene stands still (`*xr-pause-unfocused*`). A recentre (the
+user holds the Oculus button) calls `*xr-recenter-hooks*`. On a Quest, vessel also asks for sustained-high CPU and GPU
+clocks (`MODUS_XR_PERF`) and fixed foveated rendering (`MODUS_XR_FOVEATION`, 0 to 3, 2 by default).
+
 Put the Khronos loader, `openxr_loader.dll`, beside modus.exe. `demo/windows.lisp` then plays the playground in the
 headset when there is one, and in the window otherwise (`STAGE_VR=0` keeps the window). In the headset:
 - the left stick walks where you look;

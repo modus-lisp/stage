@@ -766,6 +766,13 @@ void line_fragment() { frag = color; }
 (defmethod xr-device-frame-end ((d kiln-xr-device))
   (setf (%view (%xr-backend d)) (%xr-window-view d))
   (%xr #:xr-frame-end))
+(defmethod xr-device-session ((d kiln-xr-device))
+  ;; a vessel from before xr-session (December 2026) cannot say: focused, never recentred
+  (let ((f (find-symbol "XR-SESSION" '#:kiln-xr)))
+    (if (and f (fboundp f))
+        (multiple-value-bind (state recenters) (funcall f)
+          (if state (values state recenters) (values :focused 0)))
+        (values :focused 0))))
 (defmethod xr-device-haptic ((d kiln-xr-device) i amplitude seconds) (%xr #:xr-haptic i amplitude seconds))
 (defmethod xr-device-stop ((d kiln-xr-device))
   (setf (%view (%xr-backend d)) (%xr-window-view d))
