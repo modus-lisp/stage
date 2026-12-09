@@ -4,7 +4,7 @@
 ;;;;   W A S D       walk          Space  jump          a game controller: sticks walk and look, A jumps, RB throws
 ;;;;   on glass      the left thumb walks (drag from where it lands), the right looks; tap right to throw, left to jump
 ;;;;
-;;;; A stack of crates to knock down, balls that bounce and spark and knock as they hit, a lift that rides up and
+;;;; A stack of crates to knock down, balls that bounce and knock as they hit, a lift that rides up and
 ;;;; down on an animation clip and carries what is on it, a goal that counts the balls thrown into it, a fountain,
 ;;;; a glowing ring, three kinds of light, fog, and a map in the corner (a second camera).  Every part of stage in one
 ;;;; scene: components, routines, physics, the character controller, triggers, animation, tweens, particles, audio,
@@ -120,9 +120,9 @@
     (add-force (get-component ball 'rigidbody) (v* toward 14.0) :velocity-change)
     (play-clip-at-point *throw* from :volume 0.4)))
 
-;;; ---- a ball: sparks and a knock when it hits something hard enough ------------------------------------------------
+;;; ---- a ball: a knock when it hits something hard enough -----------------------------------------------------------
 
-(defcomponent ball () ((sparks nil) (life 20.0)))
+(defcomponent ball () ((life 20.0)))
 
 (defmethod start ((b ball)) (destroy (game-object-of b) (ball-life b)))
 
@@ -130,12 +130,7 @@
   (let ((speed (vlength (collision-relative-velocity collision))))
     (when (> speed 2.5)
       (let ((src (get-component b 'audio-source)))
-        (when src (play-one-shot src *hit* (min 1.0 (/ speed 12)))))
-      (when (and (ball-sparks b) (collision-contacts collision))
-        (let ((sparks (instantiate (ball-sparks b)
-                                   :position (contact-point-point (first (collision-contacts collision))))))
-          (emit (get-component sparks 'particle-system) (min 40 (round (* 3 speed))))
-          (destroy sparks 1.5))))))
+        (when src (play-one-shot src *hit* (min 1.0 (/ speed 12))))))))
 
 ;;; ---- the goal: a trigger that counts balls, and flashes ----------------------------------------------------------
 
@@ -263,18 +258,14 @@
     scene))
 
 (defun make-ball-prefab ()
-  "What a throw makes: a bouncing ball with sparks and a knock -- a prefab, out of the scene."
+  "What a throw makes: a bouncing ball with a knock -- a prefab, out of the scene."
   (let ((ball (create-primitive :sphere :scene nil :scale 0.35
-                                        :material (make-material :color '(1 0.95 0.9) :specular 0.8 :shininess 64)))
-        (sparks (make-game-object "Sparks" :scene nil)))
+                                        :material (make-material :color '(1 0.95 0.9) :specular 0.8 :shininess 64))))
     (setf (name ball) "Ball")
     (add-component ball 'rigidbody :mass 0.4)
     (setf (collider-bounciness (get-component ball 'sphere-collider)) 0.55)
     (add-component ball 'audio-source :spatial t)
-    (add-component sparks 'particle-system :play-on-awake nil :rate 0 :lifetime '(0.2 0.5) :speed '(2 5) :size 0.06
-                                           :shape '(:sphere 0.1) :gravity 0.6 :additive t
-                                           :colors (list (list 0 (vec4 1 0.9 0.5 1)) (list 1 (vec4 1 0.3 0.1 0))))
-    (add-component ball 'ball :sparks sparks)
+    (add-component ball 'ball)
     ball))
 
 ;;; ---- on kiln -----------------------------------------------------------------------------------------------------
