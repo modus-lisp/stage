@@ -23,7 +23,7 @@ for f in android-jni android-host android-ui-widgets qr android-ui-app android-s
 done
 cp "$WS/modus/net/term.lisp" "$A/modus/net/"
 cp "$WS/json-simple/src/"*.lisp "$A/json-simple/src/"
-cp "$STAGE/src/"*.lisp "$A/stage/src/"
+cp "$STAGE/src/"*.lisp "$STAGE/src/LICENSE-Liberation.txt" "$A/stage/src/"
 cp "$STAGE/kiln/kiln.lisp" "$A/stage/kiln/"
 cp "$STAGE/demo/playground.lisp" "$STAGE/demo/gpu-check.lisp" "$STAGE/demo/android-test.lisp" "$A/stage/demo/"
 for opt in "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; do

@@ -43,6 +43,7 @@ kiln's GPU (Metal on the Mac and iPhone, Direct3D 11 on Windows, OpenGL ES on An
 | `src/obj.lisp`, `src/gltf.lisp` | OBJ + MTL and glTF 2.0 (`.gltf`, `.glb`; meshes, materials, the node tree, animations) as prefabs | model import |
 | `src/xr.lisp` | virtual reality: the `xr-rig` (a play area whose head and hands follow the headset's), both eyes drawn from the head with the headset's own projections, the controllers (`xr-trigger`, `xr-button-down`, `xr-aim-ray`, `xr-haptic`) and as gamepad 0; the device protocol, and a simulated headset for tests | XR Interaction Toolkit's XR Origin, `InputDevices` |
 | `src/xr-interact.lisp` | hands at work in a headset: `xr-grabbable` (the grip takes it, near or from `reach` metres; let go, it is thrown with the hand's speed and spin), `xr-pointer` (a beam; `on-pointer-enter`/`-exit`/`-down`/`-up`/`-click`), `xr-locomotion` (smooth walking or a teleport arc, snap or smooth turning about the head) | XR Interaction Toolkit's Grab Interactable, Ray Interactor, Teleportation and Snap Turn |
+| `src/text.lisp` | words in the scene: `text-panel` draws text (wrapped, aligned, any colour, with or without a backing) into a texture on a quad, again only when it changes; `text-width`, `text-lines`, `face-toward`. The face is Liberation Sans, baked by `tools/make-font.lisp` into `src/font-data.lisp` | TextMeshPro |
 | `src/app.lisp` | the loop: a platform's events, a step, a picture; the headless platform | the player loop |
 | `kiln/kiln.lisp` | stage on kiln: Metal and HLSL shaders, uploads cached by version, events, kiln-sound, kiln-pad | |
 
@@ -140,7 +141,7 @@ Draws a glTF / OBJ model (framed from the front and above) or the playground int
 rasterizer. Where the workspace has [pigment](https://github.com/modus-lisp/pigment), the pictures models carry are
 decoded too.
 
-`bin/test` runs every offline test: about 410 checks, a few seconds on SBCL and on Modus.
+`bin/test` runs every offline test: about 550 checks, a few seconds on SBCL and on Modus.
 
 ## Conventions
 
@@ -155,6 +156,8 @@ decoded too.
 - No shadows, render-to-texture or post-processing.
 - VR draws no desktop mirror while the headset is on, and has no passthrough or room-scale walking of the
   character's collider.
+- Text is one face (Liberation Sans) at one size, drawn into a texture: no bold or italic, no kerning, no
+  right-to-left or shaping. Characters outside ASCII and a few punctuation marks show as `?`.
 - Modus runs stage's code about 7 to 10 times slower than SBCL. Headless, a playground frame (42 objects, physics and
   the render's command list) takes 0.9 ms on SBCL, 6.4 ms on Modus x64 and 11.8 ms on Modus arm64 on a Raspberry
   Pi 5, which is just inside a headset's 72 Hz frame (13.9 ms) before the GPU's time. Cuttlefish's software GL draws
@@ -166,4 +169,5 @@ decoded too.
 
 ## License
 
-MIT
+MIT. `src/font-data.lisp` holds glyphs of Liberation Sans, under the SIL Open Font License 1.1
+(`src/LICENSE-Liberation.txt`).
