@@ -140,3 +140,14 @@
     (check (< (vlength (v- (world-position far) (xr-hand-position :right))) 0.05) "... into the hand")
     (check (some (lambda (e) (> (second e) 3.0)) (nthcdr 4 seen)) "the pointer's click made the other hop")
     (check (member :left (mapcar #'first (sim-xr-haptics dev))) "and buzzed the left hand")))
+
+(deftest demo-android-loads-every-file
+  ;; demo/android.lisp loads stage's sources itself (no ASDF on the phone): the same files as stage.asd's, in its order
+  (let* ((asd (mapcar #'asdf:component-name
+                      (asdf:component-children (asdf:find-component (asdf:find-system "stage") "src"))))
+         (text (uiop:read-file-string (asdf:system-relative-pathname "stage" "demo/android.lisp")))
+         (listed (loop with at = 0 and key = "\"stage/src/"
+                       for i = (search key text :start2 at) while i
+                       collect (let ((e (position #\" text :start (+ i (length key)))))
+                                 (prog1 (subseq text (+ i (length key)) e) (setf at e))))))
+    (check (equal listed (remove "cli" asd :test #'string=)) "android.lisp loads stage.asd's files, in order")))

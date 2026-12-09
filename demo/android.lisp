@@ -69,7 +69,7 @@
              "stage/src/package" "stage/src/math" "stage/src/core" "stage/src/routines" "stage/src/prefab"
              "stage/src/mesh" "stage/src/render" "stage/src/raster" "stage/src/input" "stage/src/audio"
              "stage/src/anim" "stage/src/particles" "stage/src/physics" "stage/src/obj" "stage/src/gltf"
-             "stage/src/xr" "stage/src/app" "stage/kiln/kiln" "stage/demo/playground" "stage/demo/gpu-check"))
+             "stage/src/xr" "stage/src/xr-interact" "stage/src/app" "stage/kiln/kiln" "stage/demo/playground" "stage/demo/gpu-check"))
   (load (workspace-file (concatenate 'string f ".lisp"))))
 
 ;; an asset stage-emissary (android-apk.sh emissary): the relay an emissary listens on.  Its principals' requests are
