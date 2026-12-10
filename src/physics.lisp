@@ -227,13 +227,30 @@
   (declare (type vec a b))
   (and (= (length a) (length b)) (dotimes (i (length a) t) (unless (= (aref a i) (aref b i)) (return nil)))))
 
+(defun %params-same-p (c kind v)
+  "Whether C's own shape numbers are still V, its %COLLIDER-PARAMS when its geometry (of KIND) was made: read in
+   place, so a query that finds every collider's geometry made makes no vector and asks no class."
+  (declare (type vec v))
+  (let ((ctr (collider-center c)))
+    (and (= (aref v 0) (f (vx ctr))) (= (aref v 1) (f (vy ctr))) (= (aref v 2) (f (vz ctr)))
+         (case kind
+           (:sphere (and (= (length v) 4) (= (aref v 3) (f (sphere-collider-radius c)))))
+           (:box (and (= (length v) 6)
+                      (let ((z (box-collider-size c)))
+                        (and (= (aref v 3) (f (vx z))) (= (aref v 4) (f (vy z))) (= (aref v 5) (f (vz z)))))))
+           (:capsule (and (= (length v) 6)
+                          (= (aref v 3) (f (capsule-collider-radius c))) (= (aref v 4) (f (capsule-collider-height c)))
+                          (or (= (aref v 5) -1) (= (aref v 5) (%axis-index (capsule-collider-axis c))))))
+           (:plane (= (length v) 3))
+           (t (%same-floats-p v (%collider-params c)))))))
+
 (defun %shape-geometry (c go m)
   "C's shape in the world, as a SHAPE of its geometry only -- remade when its object's world matrix (a new object
    whenever it moves) or its own numbers change, else last step's."
-  (let ((cache (%collider-shape-cache c)) (params (%collider-params c)))
-    (if (and cache (eq (first cache) m) (%same-floats-p (second cache) params))
+  (let ((cache (%collider-shape-cache c)))
+    (if (and cache (eq (first cache) m) (%params-same-p c (shape-kind (third cache)) (second cache)))
         (third cache)
-        (let* ((rot (world-rotation go)) (sc (lossy-scale go))
+        (let* ((params (%collider-params c)) (rot (world-rotation go)) (sc (lossy-scale go))
                (center (mat4-point m (collider-center c)))
                (s (%make-shape)))
           (etypecase c

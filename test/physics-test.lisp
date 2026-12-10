@@ -109,6 +109,22 @@
     (check (check-sphere (vec3 0 0 0) 0.1) "the ground")
     (check (not (check-sphere (vec3 0 3 0) 0.5)))))
 
+(deftest query-sees-a-collider-changed-in-place
+  ;; a collider's cached shape is remade when its own numbers change, its object not moving
+  (let ((*scene* (make-scene "p")))
+    (let* ((s (make-game-object "S" :position (vec3 0 0.5 -3)))
+           (c (add-component s 'sphere-collider :radius 0.25))
+           (b (make-game-object "B" :position (vec3 0 0.5 -6)))
+           (bc (add-component b 'box-collider :size (vec3 1 1 1))))
+      (check-near (raycast-hit-distance (raycast (vec3 0 0.5 0) (vec3 0 0 -1))) 2.75)
+      (setf (sphere-collider-radius c) 0.5)
+      (check-near (raycast-hit-distance (raycast (vec3 0 0.5 0) (vec3 0 0 -1))) 2.5)
+      (setf (collider-center c) (vec3 0 0 1))
+      (check-near (raycast-hit-distance (raycast (vec3 0 0.5 0) (vec3 0 0 -1))) 1.5)
+      (check-near (raycast-hit-distance (raycast (vec3 0 0.5 -4.5) (vec3 0 0 -1))) 1.0)
+      (setf (box-collider-size bc) (vec3 1 1 3))
+      (check-near (raycast-hit-distance (raycast (vec3 0 0.5 -4) (vec3 0 0 -1))) 0.5))))
+
 (deftest layers
   (let ((*scene* (make-scene "p")))
     (define-layer 8 "Ghost")
