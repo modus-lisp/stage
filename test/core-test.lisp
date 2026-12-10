@@ -171,3 +171,15 @@
       (scene-step *scene* 0.01)
       (publish :score 20)
       (check (equal got '(10)) "unsubscribed with its owner"))))
+
+(deftest audio-listener-found
+  ;; the live listener, through the scene's index: a disabled one is passed over, a destroyed one forgotten
+  (let* ((*scene* (make-scene "ears")) (a (make-game-object "A")) (b (make-game-object "B")))
+    (check (null (stage::%listener)) "none yet")
+    (let ((la (add-component a 'audio-listener)) (lb (add-component b 'audio-listener)))
+      (setf (enabled la) nil)
+      (check (eq (stage::%listener) lb) "the enabled one")
+      (stage::%destroy-now b)
+      (check (null (stage::%listener)) "the enabled one destroyed: none")
+      (setf (enabled la) t)
+      (check (eq (stage::%listener) la) "enabled again"))))

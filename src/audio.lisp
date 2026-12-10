@@ -119,7 +119,11 @@
     (values (f gain) (f pan))))
 
 (defun %listener ()
-  (let ((l (find-object-of-type 'audio-listener))) (and l (%live-p l) l)))
+  ;; through the scene's index by type, not a walk of every object: it is asked for each spatial sound, each frame
+  ;; (on a Quest the walk was 1.2 ms of a frame)
+  (if *scene*
+      (find-if #'%live-p (%all-of-type 'audio-listener *scene*))
+      (let ((l (find-object-of-type 'audio-listener))) (and l (%live-p l) l))))
 
 (defun %source-gain-pan (s &optional (volume (audio-source-volume s)))
   (let ((v (* volume *master-volume* (if (audio-source-mute s) 0 1))) (l (%listener)))
