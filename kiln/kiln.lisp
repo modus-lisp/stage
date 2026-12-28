@@ -30,7 +30,7 @@
 (defpackage #:stage-kiln
   (:use #:cl #:stage)
   (:export #:start-kiln #:start-kiln-xr #:kiln-xr-device #:kiln-backend #:kiln-platform #:kiln-audio #:*shader-msl*
-           #:*shader-hlsl* #:*shader-glsl* #:decode-event
+           #:*shader-hlsl* #:*shader-glsl* #:*shader-lisp* #:decode-event
            #:make-kiln-backend))
 
 (in-package #:stage-kiln)
@@ -425,8 +425,11 @@ void line_fragment() { frag = color; }
    (scratch :initform '() :accessor %scratch :documentation "This frame's line buffers, given back at its end.")
    (width :initform 0 :accessor %width) (height :initform 0 :accessor %height)))
 
+(defvar *shader-lisp* nil "The same in Lisp, for a GPU that takes that: kiln/shaders.lisp sets it.")
+
 (defun %shader-source ()
-  (ecase (kiln-gpu:gpu-language) (:msl *shader-msl*) (:hlsl *shader-hlsl*) (:glsl *shader-glsl*)))
+  (ecase (kiln-gpu:gpu-language) (:msl *shader-msl*) (:hlsl *shader-hlsl*) (:glsl *shader-glsl*)
+    (:lisp (or *shader-lisp* (error "stage-kiln: this GPU takes shaders in Lisp: load the system stage/desk")))))
 
 (defparameter *programs* '((:lit "surface_vertex" "lit_fragment")
                             (:unlit "surface_vertex" "unlit_fragment")

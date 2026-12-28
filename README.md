@@ -3,7 +3,8 @@
 A game engine's backend in portable Common Lisp, shaped like Unity's: scenes of game objects with
 components, transforms, physics, rendering, input, audio, animation, particles and assets. There is no editor or
 UI; you build scenes in code. Runs on SBCL and on Modus. Draws through
-kiln's GPU (Metal on the Mac and iPhone, Direct3D 11 on Windows, OpenGL ES on Android) or through its own software rasterizer.
+kiln's GPU (Metal on the Mac and iPhone, Direct3D 11 on Windows, OpenGL ES on Android,
+our own driver on a PC with an NVIDIA Kepler card and no system under it) or through its own software rasterizer.
 
 ```lisp
 (make-scene "Hello")
@@ -89,6 +90,10 @@ You run these by hand: they need a window and a GPU, so they are not part of `bi
   it loads and modus's Linux AArch64 CLI (IMAGE) into an APK, with vessel's `host/android/build-apk.sh`; then
   `adb install stage.apk`. Thumbs as on glass. `test` after the APK's name adds `demo/android-test.lisp`, which checks
   the running game from the inside (`== ` lines in logcat); `gpu-check` draws the scene below instead.
+- **A bare PC** (kiln's desk, an NVIDIA Kepler card, shaders in Lisp): `kiln t420 --x64 --with=stage ...` puts Playground
+  on the desk's root menu; `(stage-kiln:run-on-desk 'make-my-scene)` runs another. F12 leaves it. `kiln/shaders.lisp`
+  holds the shaders; `sbcl --script test/shaders-test.lisp` checks them against the rasterizer, given vessel beside
+  this repo.
 
 On kiln's GPU each camera after the first gets its own render pass, scissored to its viewport. Materials blend
 opaque, alpha or additive, and textures keep their filter (linear or nearest) and wrap (repeat or clamp). A mesh past

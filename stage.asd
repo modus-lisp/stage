@@ -62,6 +62,11 @@
   :depends-on ("stage")
   :components ((:module "kiln" :components ((:file "kiln")))))
 
+(defsystem "stage/desk"
+  :description "stage on the bare desk: its shaders in Lisp, a scene on the whole screen.  Load after vessel's pc-kepler-gpu.lisp, sound.lisp and pc-game.lisp."
+  :depends-on ("stage/kiln")
+  :components ((:module "kiln" :serial t :components ((:file "shaders") (:file "desk")))))
+
 (defsystem "stage/demo"
   :description "stage's playground: a physics playground walked through in the first person (demo/playground.lisp)."
   :depends-on ("stage")
